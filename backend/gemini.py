@@ -64,9 +64,21 @@ def provider_schema() -> dict:
     return strip(Prediction.model_json_schema())
 
 
+def build_contents(turns: list[dict], *, notes: str | None = None) -> str:
+    """Preserve legacy contents unless optional weak evidence is supplied."""
+    contents = json.dumps({'untrusted_conversation_data': indexed_input(turns)}, ensure_ascii=False)
+    if notes is not None:
+        contents += '\n<weak_voice_context>\n' + json.dumps(notes, ensure_ascii=False) + '\n</weak_voice_context>'
+    return contents
+
+
 class GeminiProvider:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, notes: str | None = None):
         self.settings = settings
+        self.notes = notes
+
+    def build_prompt(self, turns: list[dict]) -> str:
+        return build_contents(turns, notes=self.notes)
 
     async def generate(self, turns: list[dict], validation_feedback: str | None = None) -> str:
         # SDK retries disabled: the service owns a single total three-attempt budget.
@@ -75,7 +87,7 @@ class GeminiProvider:
         async with client.aio as async_client:
             response = await async_client.models.generate_content(
                 model=self.settings.model,
-                contents=json.dumps({'untrusted_conversation_data': indexed_input(turns)}, ensure_ascii=False),
+                contents=self.build_prompt(turns),
                 config=types.GenerateContentConfig(system_instruction=SYSTEM_INSTRUCTION + (
                     '\nA previous attempt failed local validation: ' + validation_feedback +
                     '\nGenerate a fresh complete analysis satisfying these checks. Never invent or repair evidence.' if validation_feedback else ''),
