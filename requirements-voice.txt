@@ -18,11 +18,11 @@ python-dotenv           # only if requirements.txt does not already provide it
 # scikit-learn==<pin>        (eval metrics)
 
 # ---- M3 voice features + fusion (Teammate 3) ----
-# numpy==<pin>
-# scipy==<pin>
-# librosa==<pin>
-# soundfile==<pin>
-# opensmile==<pin>           (optional: jitter/shimmer)
+numpy==2.5.5
+scipy==1.18.1
+librosa==1.0.1
+soundfile==0.14.0
+# opensmile==<pin>  (optional: jitter/shimmer)
 
 # ---- M4 orchestrator / API / UI (Teammate 4) ----
 # fastapi==<pin>

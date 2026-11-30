@@ -1,5 +1,11 @@
-"""voice.features -- NOT IMPLEMENTED YET. Owner: see voice/README.md and voice/docs/. Replace this file."""
+"""Voice feature extraction module."""
+
+from .extractor import LibrosaFeatureExtractor
 
 
-def build():
-    raise NotImplementedError("voice.features is not implemented yet (still a placeholder from Phase 0)")
+def build() -> LibrosaFeatureExtractor:
+    """Build the real voice feature extractor."""
+    return LibrosaFeatureExtractor()
+
+
+__all__ = ["build", "LibrosaFeatureExtractor"]
