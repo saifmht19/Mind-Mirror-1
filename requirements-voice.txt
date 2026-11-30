@@ -9,7 +9,7 @@ pytest>=8
 python-dotenv           # only if requirements.txt does not already provide it
 
 # ---- M1 speech input (Teammate 1) ----
-# faster-whisper==<pin>      (needs ffmpeg on PATH)
+faster-whisper==1.2.1       # needs ffmpeg on PATH
 # sounddevice==<pin>         (optional: mic CLI)
 
 # ---- M2 speech output + eval (Teammate 2) ----
