@@ -13,6 +13,8 @@ python-dotenv           # only if requirements.txt does not already provide it
 # sounddevice==<pin>         (optional: mic CLI)
 
 # ---- M2 speech output + eval (Teammate 2) ----
+kokoro==0.9.4
+soundfile==0.13.1
 # kokoro==<pin>              (needs espeak-ng on PATH)
 # soundfile==<pin>
 # scikit-learn==<pin>        (eval metrics)
