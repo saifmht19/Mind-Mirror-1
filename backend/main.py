@@ -12,6 +12,8 @@ from backend.examples import EXAMPLES
 from backend.schemas import AnalysisResponse, Conversation
 from backend.service import DetectionError, DetectionService
 from backend.simulator import router as simulator_router
+from voice.orchestrator.router import create_router
+from voice import config as voice_config
 
 settings = Settings()
 
@@ -25,7 +27,7 @@ async def lifespan(app):
 app = FastAPI(title='MindMirror v6', version='1.0.0', lifespan=lifespan,
               description='Explainable multi-turn Gemini predictions; untuned deterministic risk scoring.')
 app.add_middleware(CORSMiddleware, allow_origins=settings.origins, allow_credentials=False,
-                   allow_methods=['GET', 'POST'], allow_headers=['Content-Type'])
+                   allow_methods=['GET', 'POST', 'DELETE'], allow_headers=['Content-Type'])
 
 
 class RequestLimit:
@@ -37,15 +39,20 @@ class RequestLimit:
             return await self.app(scope, receive, send)
         headers = dict(scope.get('headers', []))
         origin = headers.get(b'origin', b'').decode('latin-1')
-        if scope.get('method') == 'POST' and origin and origin not in settings.origins:
+        if scope.get('method') in ('POST', 'DELETE') and origin and origin not in settings.origins:
             return await JSONResponse({'detail': 'Frontend origin is not allowed'}, status_code=403)(scope, receive, send)
+        voice_request = scope.get('path', '').startswith('/api/voice/')
+        limit = voice_config.MAX_UPLOAD_BYTES if voice_request else MAX_UPLOAD
         size, messages = 0, []
         while True:
             message = await receive()
             if message['type'] == 'http.disconnect': return
             size += len(message.get('body', b''))
-            if size > MAX_UPLOAD + 65536:
-                response = JSONResponse({'detail': 'Request exceeds upload limit'}, status_code=413)
+            if size > limit + 65536:
+                body = {'detail': 'Request exceeds upload limit'}
+                if voice_request:
+                    body['error'] = 'too_large'
+                response = JSONResponse(body, status_code=413)
                 return await response(scope, receive, send)
             messages.append(message)
             if not message.get('more_body', False): break
@@ -56,6 +63,7 @@ class RequestLimit:
 
 app.add_middleware(RequestLimit)
 app.include_router(simulator_router)
+app.include_router(create_router(), prefix='/api/voice')
 
 
 @app.exception_handler(RequestValidationError)

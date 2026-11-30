@@ -1,1 +1,6 @@
-"""voice.orchestrator -- Module 4 (pipeline, API, UI). Placeholder from Phase 0; replace this file."""
+"""Voice pipeline and injectable API router."""
+from .components import Components
+from .router import create_router
+from .app import create_app
+
+__all__ = ['Components', 'create_router', 'create_app']

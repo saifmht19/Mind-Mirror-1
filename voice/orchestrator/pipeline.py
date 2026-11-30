@@ -1,0 +1,162 @@
+"""Voice turn orchestration with bounded workers and independent detection."""
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+import shutil
+import time
+from uuid import uuid4
+
+from voice import config
+from voice.contracts import Turn, TurnResult
+from .components import Components
+from .store import Store, PipelineError
+
+logger = logging.getLogger(__name__)
+
+
+class Pipeline:
+    def __init__(self, components: Components | None = None):
+        self.components = components or Components.configured()
+        self.store = Store()
+        self.cpu = asyncio.Semaphore(max(1, int(os.getenv('VOICE_CPU_CONCURRENCY', '2'))))
+        self.tasks = set()
+
+    def _track(self, task):
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+    async def _call(self, sid, session, func, *args, timeout=60, cpu=True, cleanup=None, **kwargs):
+        async def worker():
+            try:
+                if cpu:
+                    async with self.cpu:
+                        return await asyncio.to_thread(func, *args, **kwargs)
+                return await asyncio.to_thread(func, *args, **kwargs)
+            finally:
+                if not session.alive:
+                    shutil.rmtree(config.session_dir(sid), ignore_errors=True)
+        task = self._track(asyncio.create_task(worker()))
+        session.workers.add(task)
+        task.add_done_callback(session.workers.discard)
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            def finished(t):
+                if not t.cancelled():
+                    t.exception()  # retrieve background failures
+                if cleanup:
+                    cleanup()
+                if not session.alive:
+                    shutil.rmtree(config.session_dir(sid), ignore_errors=True)
+            task.add_done_callback(finished)
+            raise
+
+    async def run_turn(self, session_id: str, upload: bytes | None = None, mime: str = '', *, text: str | None = None) -> TurnResult:
+        session = self.store.get(session_id)
+        async with session.lock:
+            if not session.alive:
+                raise PipelineError('session_not_found', 404)
+            started = time.perf_counter()
+            timings = dict.fromkeys(('normalize', 'asr', 'generate', 'features', 'tts', 'detect', 'total'), 0.)
+            warnings = []
+            idx = self.store.next_index(session_id)
+            wav = config.user_audio_path(session_id, idx)
+            source = config.session_dir(session_id) / (uuid4().hex + '.upload')
+            tts_path = config.tts_audio_path(session_id, idx + 1)
+            def clean_user():
+                source.unlink(missing_ok=True)
+                if not config.KEEP_USER_AUDIO:
+                    wav.unlink(missing_ok=True)
+            async def stage(name, func, *args, cpu=True, cleanup=None, **kwargs):
+                t0 = time.perf_counter()
+                defaults = {'normalize': 60, 'asr': 60, 'generate': 120, 'features': 60, 'tts': 60, 'detect': 90}
+                try:
+                    return await self._call(session_id, session, func, *args,
+                        timeout=float(os.getenv(f'VOICE_{name.upper()}_TIMEOUT_S', str(defaults[name]))),
+                        cpu=cpu, cleanup=cleanup, **kwargs)
+                finally:
+                    timings[name] = (time.perf_counter() - t0) * 1000
+            try:
+                utterance = None
+                if upload is not None:
+                    if len(upload) > config.MAX_UPLOAD_BYTES:
+                        raise PipelineError('too_large', 413)
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(upload)
+                    try:
+                        await stage('normalize', self.components.speech.normalize, str(source), str(wav), cleanup=clean_user)
+                    except Exception:
+                        raise PipelineError('bad_audio', 422) from None
+                    try:
+                        utterance = await stage('asr', self.components.speech.transcribe, str(wav), cleanup=clean_user)
+                    except Exception:
+                        raise PipelineError('asr_failed', 502) from None
+                    text = utterance.transcript
+                if not text or not text.strip():
+                    raise PipelineError('no_speech', 422)
+                user = Turn(index=idx, role='user', text=text)
+                history = self.store.turns(session_id) + [user]
+                async def features():
+                    if utterance is None:
+                        return None
+                    return await stage('features', self.components.extractor.extract, str(wav), utterance.segments,
+                                       role='user', cleanup=clean_user)
+                reply, voice = await asyncio.gather(stage('generate', self.components.generator.generate, history, cpu=False),
+                                                  features(), return_exceptions=True)
+                clean_user()
+                if isinstance(reply, BaseException):
+                    raise PipelineError('generator_failed', 502)
+                if isinstance(voice, BaseException):
+                    voice = None
+                    warnings.append('features_failed')
+                if voice is not None and not config.KEEP_USER_AUDIO:
+                    voice = voice.model_copy(update={'audio_path': ''})
+                user = user.model_copy(update={'voice': voice, 'audio_path': str(wav) if upload is not None and config.KEEP_USER_AUDIO else None})
+                history = self.store.turns(session_id) + [user]
+                assistant = Turn(index=idx + 1, role='assistant', text=reply)
+                async def detect():
+                    try:
+                        score = await stage('detect', self.components.detector.analyze, history, assistant, voice, cpu=False)
+                    except Exception:
+                        score = None
+                    return score
+                det_task = self._track(asyncio.create_task(detect()))
+                try:
+                    tts = await stage('tts', self.components.synthesizer.synthesize, reply, str(tts_path),
+                                      cleanup=lambda: tts_path.unlink(missing_ok=True))
+                except Exception:
+                    tts = None
+                    warnings.append('tts_failed')
+                try:
+                    score = await asyncio.wait_for(asyncio.shield(det_task), config.DETECT_WAIT_MS / 1000)
+                    detection = 'done' if score is not None else 'failed'
+                    if score is None:
+                        warnings.append('detector_failed')
+                except asyncio.TimeoutError:
+                    score, detection = None, 'pending'
+                assistant = assistant.model_copy(update={'score': score})
+                timings['total'] = (time.perf_counter() - started) * 1000
+                impl = {**self.components.impl, 'detector_name': config.detector_choice()}
+                result = TurnResult(session_id=session_id, user_turn=user, assistant_turn=assistant, tts=tts,
+                                    detection=detection, timings_ms=dict(timings), warnings=warnings, impl=impl)
+                self.store.append(session_id, result)
+                if detection == 'pending':
+                    def completed(task):
+                        self.store.set_score(session_id, idx + 1, None if task.cancelled() else task.result(), timings['detect'])
+                    det_task.add_done_callback(completed)
+                logger.info(json.dumps(dict(session_id=session_id, user_index=idx, assistant_index=idx + 1,
+                    timings_ms=timings, impl=impl, warnings=warnings, flagged=score.flagged if score else None, detection=detection)))
+                return result
+            finally:
+                clean_user()
+                if not session.alive:
+                    shutil.rmtree(config.session_dir(session_id), ignore_errors=True)
+
+    async def close(self):
+        for sid in list(self.store.sessions):
+            self.store.delete(sid)
+        if self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
