@@ -39,7 +39,9 @@ def compute_baseline(
     for turn in history[:-1]:
         voice = turn.voice
 
-        if voice is None or voice.role != "user":
+        # Both the conversation turn and its voice features
+        # must belong to the user.
+        if turn.role != "user" or voice is None or voice.role != "user":
             continue
 
         if all(value is None for value in voice.features.values()):

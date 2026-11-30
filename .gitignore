@@ -4,7 +4,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# Secrets (keep the template)
+# Secrets
 .env
 .env.*
 !.env.example
@@ -14,25 +14,32 @@ frontend/node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo
 
-# Large or private data, regenerated locally
+# Large or private data
 data/chatbotmanip/
 data/generated/
 data/splits/
 /private_annotation_batches/
 
-# Research corpus and annotation pilot stay off the public repo (blind annotation in progress)
+# Research corpus
 data/conversations/raw/
 data/conversations/processed/
 data/conversations/derived/
-# Experiment results that embed corpus conversation text
 backend/multiturn_experiment.json
-# Generated prompt batches
 generation/conversations/prompts.txt
 
-# Local model files must stay outside Git
+# Local model files
 *.gguf
 *.safetensors
 simulator/weights/
+
+# Audio recordings - never commit real voice clips
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.aac
+*.wma
 
 # Archives and agent scratch space
 *.zip

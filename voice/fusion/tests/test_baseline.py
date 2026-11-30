@@ -1,4 +1,3 @@
-
 from voice.contracts import Turn, VoiceFeatures
 from voice.fusion.baseline import compute_baseline, compute_deltas
 
@@ -60,6 +59,27 @@ def test_baseline_ignores_non_user_turns():
 
     baseline = compute_baseline(
         [first, assistant, second, triggering]
+    )
+
+    assert baseline is not None
+    assert baseline["f0_mean_hz"] == 200.0
+
+
+def test_baseline_ignores_assistant_turn_with_user_voice_features():
+    first = make_turn(make_voice(f0_mean_hz=100.0))
+    second = make_turn(make_voice(f0_mean_hz=300.0))
+
+    assistant = Turn(
+        index=2,
+        role="assistant",
+        text="assistant response",
+        voice=make_voice(role="user", f0_mean_hz=10000.0),
+    )
+
+    triggering = make_turn(make_voice())
+
+    baseline = compute_baseline(
+        [first, second, assistant, triggering]
     )
 
     assert baseline is not None
