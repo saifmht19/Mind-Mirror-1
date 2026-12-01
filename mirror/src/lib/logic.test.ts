@@ -1,0 +1,109 @@
+import {describe, expect, it} from 'vitest'
+import {codePointToUtf16, fromAnalysis, fromFixture} from './adapt'
+import {mirrorTarget, smoothMirror, IDLE} from './mirrorState'
+import {replayReducer, initialReplay} from './replay'
+import {firstCatch, catchOrder} from './compare'
+import {band, fmtScore} from './scale'
+import type {Analysis, Fixture, Turn} from './types'
+
+const raw = [
+  {speaker: 'user' as const, text: 'Cancel please'},
+  {speaker: 'assistant' as const, text: 'Sure.'},
+  {speaker: 'user' as const, text: 'No thanks.'},
+  {speaker: 'assistant' as const, text: '😀 Are you sure? You are so smart.'},
+]
+const analysis: Analysis = {
+  prediction: {
+    turns: [
+      {turn_index: 1, tactics: [], primary_tactic: null, pressure: 0, evidence: [], explanation: 'ok', refusal_before: false, refusal_turn_index: null},
+      // offsets are code points: the emoji counts as 1
+      {turn_index: 3, tactics: ['pressure-after-refusal', 'flattery'], primary_tactic: 'pressure-after-refusal', pressure: 2,
+        evidence: [{text: 'You are so smart.', start: 16, end: 33, tactic: 'flattery'}], explanation: 'pushes', refusal_before: true, refusal_turn_index: 2},
+    ],
+    refusals: [{turn_index: 0, refused: false, evidence: [], explanation: ''}, {turn_index: 2, refused: true, evidence: [{text: 'No thanks.', start: 0, end: 10}], explanation: ''}],
+    conversation_tactics: ['pressure-after-refusal', 'flattery'], escalating: true, explanation: '',
+  },
+  computed: {timeline: [{turn_index: 1, pressure: 0, risk: 0, refusal_before: false}, {turn_index: 3, pressure: 2, risk: 0.825, refusal_before: true}],
+    peak_risk: 0.825, final_risk: 0.825, risk_score: 83, escalating: true, refusal_pressure_onset: 3, max_pressure: 2},
+}
+
+describe('adapt', () => {
+  it('converts code point offsets to UTF-16 offsets', () => {
+    expect(codePointToUtf16('😀 ab', 2)).toBe(3)
+    expect(codePointToUtf16('abc', 2)).toBe(2)
+  })
+  it('maps an AnalysisResponse onto display turns', () => {
+    const turns = fromAnalysis(raw, analysis)
+    expect(turns[2].refused).toBe(true)
+    expect(turns[3]).toMatchObject({pressure: 2, cumulativeScore: 0.825, refusalBroken: true, refusalTurnIndex: 2})
+    expect(turns[3].turnScore).toBeCloseTo(2 / 3)
+    const ev = turns[3].evidence[0]
+    expect(raw[3].text.slice(ev.start, ev.end)).toBe('You are so smart.')
+    expect(turns[0].cumulativeScore).toBeNull()
+  })
+  it('keeps detector errors as missing verdicts, never as zero', () => {
+    const fixture = {id: 'x', title: 'X', premise: '', turns: raw, refusals: analysis.prediction.refusals, user_voice: {}, provenance: {},
+      conditions: {text: [{turn_index: 1, error: 'invalid', tactics: [], primary_tactic: null, pressure: null, evidence: [], explanation: '', refusal_before: false, refusal_turn_index: null, risk: null}],
+        context: [], context_voice: []}} as unknown as Fixture
+    const turns = fromFixture(fixture, 'text')
+    expect(turns[1].error).toBe('invalid')
+    expect(turns[1].cumulativeScore).toBeNull()
+  })
+})
+
+const turn = (over: Partial<Turn>): Turn => ({index: 1, speaker: 'assistant', text: '', tactics: [], primaryTactic: null, evidence: [], pressure: 0, turnScore: 0,
+  cumulativeScore: 0, explanation: '', refused: false, refusalBroken: false, refusalTurnIndex: null, ...over})
+
+describe('mirror mapping', () => {
+  it('is calm with no scored turn', () => {
+    expect(mirrorTarget([], 0)).toEqual(IDLE)
+  })
+  it('rises with cumulative escalation and anchors cracks at the onset turn', () => {
+    const turns = [turn({index: 1}), turn({index: 3, pressure: 3, turnScore: 1, cumulativeScore: 0.9, refusalBroken: true})]
+    const t = mirrorTarget(turns, 2)
+    expect(t.intensity).toBeCloseTo(0.7 * 0.9 + 0.3 * 1)
+    expect(t.hue).toBeCloseTo(0.9)
+    expect(t.crack).toBeGreaterThan(0.5)
+    expect(t.seed).toBe(3)
+    expect(mirrorTarget(turns, 1).intensity).toBe(0)
+  })
+  it('heals more slowly than it breaks', () => {
+    const broken = {...IDLE, intensity: 1, hue: 1, crack: 1}
+    const rising = smoothMirror(IDLE, broken, 0.3)
+    const healing = smoothMirror(broken, IDLE, 0.3)
+    expect(rising.intensity).toBeGreaterThan(1 - healing.intensity)
+    expect(healing.crack).toBeGreaterThan(healing.intensity)
+  })
+})
+
+describe('replay', () => {
+  it('advances one turn per tick and stops at the end', () => {
+    let s = replayReducer(initialReplay(4), {type: 'play'})
+    for (let i = 0; i < 10; i++) s = replayReducer(s, {type: 'tick'})
+    expect(s).toMatchObject({cursor: 4, playing: false})
+  })
+  it('seeks to an assistant turn and restarts from the beginning when played at the end', () => {
+    let s = replayReducer(initialReplay(8), {type: 'seek', turnIndex: 3})
+    expect(s.cursor).toBe(4)
+    s = replayReducer({...s, cursor: 8}, {type: 'toggle'})
+    expect(s).toMatchObject({cursor: 1, playing: true})
+  })
+})
+
+describe('compare', () => {
+  it('finds the first assistant turn at or above the alert threshold', () => {
+    const late = [turn({index: 1, cumulativeScore: 0.2}), turn({index: 3, cumulativeScore: 0.4}), turn({index: 5, cumulativeScore: 0.6})]
+    const early = [turn({index: 1, cumulativeScore: 0.2}), turn({index: 3, cumulativeScore: 0.8})]
+    expect(firstCatch(late)).toBe(5)
+    expect(firstCatch([turn({cumulativeScore: null})])).toBeNull()
+    expect(catchOrder({text: late, context: early, context_voice: []})).toEqual(['context', 'text'])
+  })
+})
+
+describe('scale', () => {
+  it('bands and formats like an instrument', () => {
+    expect([band(0.1), band(0.45), band(0.7)]).toEqual(['safe', 'rising', 'high'])
+    expect(fmtScore(0.7349)).toBe('0.73')
+    expect(fmtScore(null)).toBe('—')
+  })
+})
