@@ -55,8 +55,10 @@ export default function App() {
   return (
     <div className="flex min-h-full flex-col">
       <a href="#main" className="skip">Skip to content</a>
-      <TopBar />
-      {view === 'launcher' ? <Launcher /> : <Stage />}
+      <div className="flex flex-1 flex-col" inert={overlay != null}>
+        <TopBar />
+        {view === 'launcher' ? <Launcher /> : <Stage />}
+      </div>
       <AnimatePresence>
         {overlay && (
           <motion.div

@@ -140,3 +140,7 @@ button { cursor: pointer; }
 @keyframes arch-spin { to { stroke-dashoffset: -1; } }
 .node { cursor: pointer; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.compare-lead .display { text-shadow: 0 0 28px rgba(230,232,234,.18); }
+.orb-fallback { border: 1px solid; background: radial-gradient(circle at 35% 30%, rgba(230,232,234,.12), rgba(7,8,10,.9) 70%); transition: transform 120ms linear, border-color 1.2s ease-out; }
+.tax-node:focus-visible { outline: none; }
+.tax-node:focus-visible circle:nth-of-type(2), .tax-node:hover circle:last-of-type { filter: drop-shadow(0 0 8px var(--hue)); }

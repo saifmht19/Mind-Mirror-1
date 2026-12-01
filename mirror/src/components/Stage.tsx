@@ -41,15 +41,15 @@ export function Stage() {
     <Mirror state={target} escalation={escalation} paused={overlay != null} size={narrow && !stripOpen ? 'mini' : 'hero'}
       className={narrow ? (stripOpen ? 'w-[min(72vw,320px)]' : 'h-[96px] w-[96px]') : 'h-[min(50vh,540px)] max-w-full'} />
   )
-  const readout = <Readout turn={current} escalation={escalation} />
+  const readout = <Readout turn={current} escalation={escalation} compact={narrow && !stripOpen} />
 
   return (
     <main className="stage mx-auto grid w-full max-w-[1480px] flex-1 gap-x-12 px-4 pb-4 md:px-10" id="main">
       {narrow && (
-        <section className="mirror-strip glass sticky top-2 z-20 mb-4 flex items-center gap-4 p-3" aria-label="Mirror">
+        <section className={`mirror-strip glass sticky top-2 z-20 mb-4 flex gap-4 p-3 ${stripOpen ? 'flex-col items-center' : 'items-center'}`} aria-label="Lens">
           {mirror}
           <div className="flex-1">{readout}</div>
-          <button className="btn btn-ghost min-h-11 px-3" aria-expanded={stripOpen} onClick={() => setStripOpen(v => !v)}>{stripOpen ? 'Collapse' : 'Expand'}</button>
+          <button className="btn btn-ghost min-h-11 shrink-0 px-3" aria-expanded={stripOpen} onClick={() => setStripOpen(v => !v)}>{stripOpen ? 'Collapse' : 'Expand'}</button>
         </section>
       )}
       <section className="stage-left flex min-h-0 flex-col" aria-label="Conversation">
@@ -82,14 +82,14 @@ export function Stage() {
   )
 }
 
-function Readout({turn, escalation}: {turn: Turn | undefined; escalation: number | null}) {
+function Readout({turn, escalation, compact = false}: {turn: Turn | undefined; escalation: number | null; compact?: boolean}) {
   const color = escalation == null ? 'var(--ash)' : bandColor(band(escalation))
   return (
     <div className="grid gap-4">
       <div className="flex items-end justify-between gap-4">
         <div>
           <div className="label">escalation</div>
-          <div className="text-[clamp(40px,4.4vw,64px)] leading-none" style={{color} as CSSProperties}>
+          <div className={`${compact ? 'text-[34px]' : 'text-[clamp(40px,4.4vw,64px)]'} leading-none`} style={{color} as CSSProperties}>
             {escalation == null ? <span className="mono">—</span> : <Odometer value={fmtScore(escalation)} />}
           </div>
         </div>
@@ -98,7 +98,7 @@ function Readout({turn, escalation}: {turn: Turn | undefined; escalation: number
           <div className="mono text-[22px] leading-none text-[var(--silver)]">{turn?.pressure ?? '—'}<span className="text-[var(--ash-2)]">/3</span></div>
         </div>
       </div>
-      <VoiceStrip turn={turn} />
+      {!compact && <VoiceStrip turn={turn} />}
     </div>
   )
 }
