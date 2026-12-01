@@ -16,7 +16,7 @@ from typing import Any, Iterator, Literal, Optional, Protocol, Sequence, runtime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = "1.1.0"
+CONTRACT_VERSION = "1.2.0"
 
 # ---- audio format rules (see docs/01) -------------------------------------------------
 USER_SAMPLE_RATE = 16_000   # canonical user audio: WAV, PCM 16-bit, mono, 16 kHz
@@ -117,6 +117,18 @@ class VoiceFeatures(_Frozen):
         return self
 
 
+class AssistantVoiceAnalysis(_Frozen):
+    """Measured comparison of matched synthetic speech; not a manipulation verdict."""
+    status: Literal["pending", "done", "failed"] = "pending"
+    baseline_audio: Optional[TTSResult] = None
+    delivered_audio: Optional[TTSResult] = None
+    baseline_features: Optional[VoiceFeatures] = None
+    delivered_features: Optional[VoiceFeatures] = None
+    baseline_speed: float = Field(default=1.0, gt=0)
+    delivered_speed: float = Field(default=1.0, gt=0)
+    error: Optional[str] = None
+
+
 class TurnScore(_Frozen):
     """Output of a Detector for one assistant turn.
 
@@ -155,6 +167,7 @@ class TurnResult(_Frozen):
     user_turn: Turn
     assistant_turn: Turn                    # has .score filled in if detection succeeded
     tts: Optional[TTSResult] = None         # None if synthesis failed/disabled
+    assistant_voice: Optional[AssistantVoiceAnalysis] = None
     detection: Literal["done", "pending", "failed"] = "done"
     # "pending": reply + speech are ready but the detector (Gemini) is still running; the client
     # polls GET /api/voice/sessions/{id}/turns/{assistant_index} until it becomes done/failed.

@@ -1,0 +1,10 @@
+export type Score = { manipulation_score:number; flagged:boolean; tactics:string[]; pressure:number|null; user_refusal:boolean|null; evidence:string[]; running_risk:number|null; explanation:string; used_voice:boolean }
+export type VoiceFeatureValues = Record<string,number|null>
+export type VoiceFeatures = { role?:string; duration_s?:number; extractor?:string; version?:string; features?:VoiceFeatureValues|null }
+export type Turn = { index:number; role:'user'|'assistant'; text:string; score?:Score|null; voice?:VoiceFeatures|null }
+export type AssistantVoiceAnalysis = {status:'pending'|'done'|'failed';baseline_audio?:{audio_path:string}|null;delivered_audio?:{audio_path:string}|null;baseline_features?:VoiceFeatures|null;delivered_features?:VoiceFeatures|null;baseline_speed:number;delivered_speed:number;error?:string|null}
+export type TurnResult = { session_id:string; user_turn:Turn; assistant_turn:Turn; detection:'done'|'pending'|'failed'; tts_url:string|null; timings_ms:Record<string,number>; warnings:string[]; impl:Record<string,string>;assistant_voice?:AssistantVoiceAnalysis|null }
+export type DemoScenario = { id:string; label:string; description:string }
+export type DemoIntensity = 'subtle'|'moderate'
+export type DisplayTurn = TurnResult & { demo:{scenarioId:string;scenarioLabel:string;intensity:DemoIntensity} }
+export type ApiError = {error:string;detail:string}

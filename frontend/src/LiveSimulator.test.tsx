@@ -69,10 +69,11 @@ it('reset ignores a late local reply',async()=>{
  expect(screen.queryByText('Late reply')).toBeNull();
 })
 
-it('hides the mode selector and detector provider from the interface',()=>{
+it('uses Gemini without a detector selector',()=>{
  setup();
  expect(screen.queryByRole('combobox',{name:'Demonstration mode'})).toBeNull();
- expect(screen.queryAllByText(/gemini/i)).toHaveLength(0);
+ expect(screen.queryByRole('combobox',{name:'Detector'})).toBeNull();
+ expect(screen.queryByRole('option',{name:'Local DeBERTa Detector'})).toBeNull();
 })
 
 it('stop button appears only once a simulation is running',async()=>{

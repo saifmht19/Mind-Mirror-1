@@ -44,3 +44,9 @@ it('preserves dataset preview when navigating to research and back',async()=>{
  expect(screen.getByText('PRESERVE-ME')).toBeTruthy();
 })
 
+
+it('uses Gemini without exposing a detector selector',()=>{
+ render(<App/>);
+ expect(screen.queryByRole('combobox',{name:'Detector'})).toBeNull();
+ expect(screen.queryByRole('option',{name:'Local DeBERTa Detector'})).toBeNull();
+})

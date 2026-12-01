@@ -9,20 +9,24 @@ pytest>=8
 python-dotenv           # only if requirements.txt does not already provide it
 
 # ---- M1 speech input (Teammate 1) ----
+faster-whisper==1.2.1
+av==15.1.0
 # faster-whisper==<pin>      (needs ffmpeg on PATH)
 # sounddevice==<pin>         (optional: mic CLI)
 
 # ---- M2 speech output + eval (Teammate 2) ----
+kokoro==0.9.4
+soundfile==0.14.0
 # kokoro==<pin>              (needs espeak-ng on PATH)
 # soundfile==<pin>
 # scikit-learn==<pin>        (eval metrics)
 
 # ---- M3 voice features + fusion (Teammate 3) ----
-# numpy==<pin>
-# scipy==<pin>
-# librosa==<pin>
-# soundfile==<pin>
-# opensmile==<pin>           (optional: jitter/shimmer)
+numpy==2.5.5
+scipy==1.18.1
+librosa==1.0.1
+# soundfile is pinned under M2 and shared by M3.
+# opensmile==<pin>  (optional: jitter/shimmer)
 
 # ---- M4 orchestrator / API / UI (Teammate 4) ----
 # fastapi==<pin>

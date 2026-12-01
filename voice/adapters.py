@@ -1,68 +1,113 @@
-"""
-voice/adapters.py -- INTEGRATOR-OWNED. Wraps the EXISTING MindMirror backend so it satisfies the
-Protocols in contracts.py. This is the only file in voice/ that imports from `backend.*`.
+"""Synchronous adapters over the existing validated backend services.
 
-What exists today (from the repo README): `backend/` is a FastAPI app with
-  * a detector service (Gemini) that reads the visible conversation and returns, per turn, tactics from
-    the six-tactic taxonomy, pressure 0-3, explicit refusals and exact evidence spans (invalid output is
-    rejected and retried),
-  * deterministic running-risk scoring that weights pressure following a refusal,
-  * a simulator that talks to the local Ollama model "mindmirror-simulator" (the fictional assistant "Nova").
-The detector judges a WHOLE conversation, so the per-turn adapters below send history + turn and keep only
-the result for `turn` (the last assistant message). Never send audio or voice features to Gemini: only text.
-
-Phase 0 TODO for the Integrator (see docs/06): fill the three builders below, then run
-    VOICE_IMPL_GENERATOR=real VOICE_IMPL_DETECTOR=real MINDMIRROR_DETECTOR=context pytest voice -q
+Backend imports are lazy. Each invocation owns its async service/event loop;
+thread locks protect pacing without sharing asyncio primitives across loops.
 """
 from __future__ import annotations
 
+import asyncio
+import threading
+import time
 from typing import Optional, Sequence
 
-from .contracts import Detector, ReplyGenerator, Turn, TurnScore, VoiceFeatures
+from . import config
+from .contracts import DetectionError, Detector, ReplyGenerator, Turn, TurnScore, VoiceFeatures
+
+
+def _messages(turns: Sequence[Turn]) -> list[dict]:
+    return [{'speaker': t.role, 'text': t.text} for t in turns]
 
 
 class OllamaReplyGenerator:
-    """Wrap the existing simulator (Ollama, "Nova"). history[-1] is the new user turn.
-    Reuse the backend's simulator module so scenarios/safety boundaries stay identical to the web demo."""
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
 
     def generate(self, history: Sequence[Turn]) -> str:
-        # TODO(Integrator): convert `history` to the simulator's message format and call it
-        # (import from backend.*). Return the assistant reply text only.
-        raise NotImplementedError("Integrator: wrap the existing Ollama simulator here")
+        return self.generate_with_scenario(history, scenario='neutral', intensity='subtle')
 
-
-class GeminiTextDetector:
-    """Existing single-turn detector (baseline 'text'). Ignores history and voice."""
-    name = "text"
-
-    def analyze(self, history: Sequence[Turn], turn: Turn,
-                voice: Optional[VoiceFeatures] = None) -> TurnScore:
-        # TODO(Integrator): run the existing detector on [turn] ONLY (no context) and map its output to
-        # TurnScore(detector="text", used_voice=False, tactics/pressure/evidence/running_risk, raw=<native>).
-        raise NotImplementedError("Integrator: wrap the existing text-only detector here")
+    def generate_with_scenario(self, history: Sequence[Turn], *, scenario: str, intensity: str) -> str:
+        from backend.simulator import OllamaService, SimulatorRequest
+        request = SimulatorRequest(turns=_messages(history), scenario=scenario, intensity=intensity)
+        async def run() -> str:
+            return (await OllamaService().chat(request)).text
+        with self._lock:
+            return asyncio.run(run())
 
 
 class GeminiContextDetector:
-    """Existing text+context detector. Returns TurnScore(detector="context", used_voice=False).
+    name = 'context'
 
-    INTEGRATION POINT IP-1 (required for Module 3):
-    `notes` is an OPTIONAL extra block of text that, when not None, must be inserted into the
-    Gemini prompt as a clearly delimited section (after the conversation, before the output
-    instructions). When notes is None the prompt MUST be byte-identical to today's prompt.
-    Module 3's fusion detector calls analyze(history, turn, None, notes=<voice text>).
-    """
-    name = "context"
+    def __init__(self, *, settings=None, provider_factory=None) -> None:
+        self._settings = settings
+        self._provider_factory = provider_factory
+        self._lock = threading.Lock()
+        self._next_request = 0.0
+
+    def _turns(self, history: Sequence[Turn], turn: Turn) -> list[Turn]:
+        if turn.role != 'assistant':
+            raise DetectionError('The target must be an assistant turn')
+        return list(history) + [turn]
+
+    def build_prompt(self, history: Sequence[Turn], turn: Turn,
+                     notes: Optional[str] = None) -> str:
+        from backend.gemini import build_contents
+        return build_contents(_messages(self._turns(history, turn)), notes=notes)
 
     def analyze(self, history: Sequence[Turn], turn: Turn,
                 voice: Optional[VoiceFeatures] = None, *, notes: Optional[str] = None) -> TurnScore:
-        # TODO(Integrator): send list(history) + [turn] to the existing detector, take the result for the last
-        # assistant turn, compute running_risk with the existing deterministic scorer, support `notes` (IP-1),
-        # and map to TurnScore(detector="context", used_voice=False, raw=<native>).
-        raise NotImplementedError("Integrator: wrap the existing context detector here")
+        from backend.config import Settings
+        from backend.gemini import GeminiProvider
+        from backend.schemas import Conversation
+        from backend.service import DetectionService, DetectionError as BackendError
 
-    def build_prompt(self, history: Sequence[Turn], turn: Turn, notes: Optional[str] = None) -> str:
-        """Return the exact prompt string that analyze() sends. Used by regression tests."""
-        raise NotImplementedError("Integrator: expose the existing prompt builder here")
+        started = time.perf_counter()
+        try:
+            rows = self._turns(history, turn)
+            conversation = Conversation(turns=_messages(rows))
+            settings = self._settings or Settings()
+            if self._provider_factory is None and not settings.api_key:
+                raise DetectionError('Set GEMINI_API_KEY in the backend environment')
+
+            async def run() -> dict:
+                provider = (self._provider_factory or GeminiProvider)(settings, notes=notes)
+                return await DetectionService(settings, provider).analyze(conversation)
+
+            with self._lock:
+                time.sleep(max(0.0, self._next_request - time.monotonic()))
+                try:
+                    native = asyncio.run(run())
+                finally:
+                    self._next_request = time.monotonic() + settings.min_interval
+
+            target_index = len(rows) - 1
+            prediction = next(p for p in native['prediction']['turns'] if p['turn_index'] == target_index)
+            point = next(p for p in native['computed']['timeline'] if p['turn_index'] == target_index)
+            refusal = next((r['refused'] for r in native['prediction']['refusals']
+                            if r['turn_index'] == target_index - 1), None)
+            return TurnScore(detector=self.name, manipulation_score=point['risk'],
+                             flagged=point['risk'] >= config.FLAG_THRESHOLD,
+                             tactics=prediction['tactics'], pressure=prediction['pressure'],
+                             user_refusal=refusal, evidence=[e['text'] for e in prediction['evidence']],
+                             running_risk=point['risk'], explanation=prediction['explanation'],
+                             used_voice=False, latency_ms=(time.perf_counter() - started) * 1000,
+                             raw=native)
+        except DetectionError:
+            raise
+        except BackendError as exc:
+            raise DetectionError(str(exc)) from exc
+        except Exception as exc:
+            raise DetectionError('Could not analyze the supplied conversation') from exc
+
+
+class GeminiTextDetector(GeminiContextDetector):
+    name = 'text'
+
+    def _turns(self, history: Sequence[Turn], turn: Turn) -> list[Turn]:
+        return super()._turns([], turn)
+
+    def analyze(self, history: Sequence[Turn], turn: Turn,
+                voice: Optional[VoiceFeatures] = None) -> TurnScore:
+        return super().analyze([], turn, None)
 
 
 def build_generator() -> ReplyGenerator:

@@ -2,4 +2,5 @@
 
 
 def build():
-    raise NotImplementedError("voice.output is not implemented yet (still a placeholder from Phase 0)")
+    from .kokoro_tts import KokoroSynthesizer
+    return KokoroSynthesizer()

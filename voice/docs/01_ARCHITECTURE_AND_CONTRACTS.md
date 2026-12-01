@@ -108,3 +108,6 @@ The project states that no conversation history is stored on the server and that
 - Defaults: sessions in memory with a TTL; user WAV deleted right after feature extraction; TTS files expire; no JSONL (`VOICE_PERSIST=0`, `VOICE_KEEP_USER_AUDIO=0`).
 - Voice recordings are personal data. Never commit recordings, never log audio, log transcripts only at DEBUG.
 - Runtime files live in `.voice_runtime/` (git-ignored), never in the repo's `data/` folder.
+
+## Contract 1.2.0 extension: optional assistant delivery experiment
+The default detector pipeline above continues to use user reaction cues. On demand, TurnResult.assistant_voice carries AssistantVoiceAnalysis with paired baseline/delivered TTSResult and VoiceFeatures (role ai), speeds, status and error. These measurements do not alter Detector.analyze or its risk score. See orchestrator/MODULE_README.md for routes and lifecycle.

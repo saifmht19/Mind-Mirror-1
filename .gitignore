@@ -37,4 +37,9 @@ simulator/weights/
 # Archives and agent scratch space
 *.zip
 .superpowers/
+
+# Private teammate release and local classifier runtime
+/mindmirror_deberta_release/
+/models/private/
+.venv-deberta/
 .voice_runtime/
