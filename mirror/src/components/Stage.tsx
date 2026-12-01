@@ -71,6 +71,7 @@ export function Stage() {
             {mirror}
             {qa && <span className="label absolute top-0 right-0 border border-[var(--rising)] px-2 py-1 text-[var(--rising)]">QA preview · forced {qa.value.toFixed(2)} · not a detection</span>}
           </div>
+          <p className="label m-0 -mt-4 text-center">dial values: tactic pull, pressure-weighted, fading ×0.55 each later turn</p>
           <div className="w-full max-w-[460px]">{readout}</div>
         </section>
       )}

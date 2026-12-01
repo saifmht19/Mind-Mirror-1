@@ -35,10 +35,11 @@ export function Mirror({state, escalation, size = 'hero', paused = false, label,
   useEffect(() => {
     if (forceFallback) { setWebgl('failed'); return }
     let alive = true
-    import('../lib/mirrorRenderer').then(({createMirror}) => {
+    const idle = (cb: () => void) => ('requestIdleCallback' in window ? requestIdleCallback(cb, {timeout: 600}) : setTimeout(cb, 200))
+    idle(() => import('../lib/mirrorRenderer').then(({createMirror}) => {
       if (!alive || !canvas.current) return
-      try { handle.current = createMirror(canvas.current, stateRef.current); setWebgl('ok') } catch { setWebgl('failed') }
-    }).catch(() => alive && setWebgl('failed'))
+      try { handle.current = createMirror(canvas.current, stateRef.current, () => alive && setWebgl('ok')) } catch { setWebgl('failed') }
+    }).catch(() => alive && setWebgl('failed')))
     return () => { alive = false; handle.current?.dispose(); handle.current = null }
   }, [forceFallback])
   useEffect(() => { handle.current?.setTarget(state) }, [state, webgl])
@@ -86,7 +87,7 @@ export function Mirror({state, escalation, size = 'hero', paused = false, label,
             const [x1, y1] = polar(t * Math.PI * 2, BEZEL - 10), [x2, y2] = polar(t * Math.PI * 2, BEZEL + 30)
             const [tx, ty] = polar(t * Math.PI * 2, BEZEL + 46)
             return <g key={t}><line x1={x1} y1={y1} x2={x2} y2={y2} stroke="rgba(230,232,234,.45)" strokeWidth={1.4} />
-              <text x={tx} y={ty} fill="rgba(230,232,234,.45)" fontSize={17} fontFamily="IBM Plex Mono" textAnchor="middle" dominantBaseline="middle">{t.toFixed(1)}</text></g>
+              <text x={tx} y={ty} fill="rgba(230,232,234,.7)" fontSize={22} fontFamily="IBM Plex Mono" textAnchor="middle" dominantBaseline="middle">{t.toFixed(1)}</text></g>
           })}
           <circle cx={C} cy={C} r={BEZEL} fill="none" stroke={color} strokeWidth={hero ? 3 : 6} strokeLinecap="round" pathLength={1}
             strokeDasharray="1 1" strokeDashoffset={1 - level} transform={`rotate(-90 ${C} ${C})`}
@@ -113,7 +114,7 @@ export function Mirror({state, escalation, size = 'hero', paused = false, label,
         return (
           <span key={t} className="lens-label label absolute whitespace-nowrap" aria-hidden="true"
             style={{left: `${x}%`, top: `${y}%`, transform: `translate(${Math.sin(a) > 0.2 ? '0' : Math.sin(a) < -0.2 ? '-100%' : '-50%'}, -50%)`,
-              opacity: active ? (s === strongest ? 1 : 0.75) : 0.22, color: active ? 'var(--silver)' : 'var(--ash)'}}>
+              color: active ? (s === strongest ? 'var(--silver)' : '#C9CDD1') : 'var(--ash)'}}>
             <span style={{color: active ? tacticInfo[t].hue : undefined}}>●</span> {tacticInfo[t].label.toLowerCase()}{active ? ` ${s.toFixed(2)}` : ''}
           </span>
         )
@@ -135,14 +136,16 @@ function LensFallback({state}: {state: MirrorState}) {
       <defs>
         <radialGradient id={`bg${id}`}><stop offset="0" stopColor="#0b0d10" /><stop offset="1" stopColor="#030405" /></radialGradient>
         <pattern id={`p${id}`} width=".11" height=".11" patternUnits="userSpaceOnUse" x="-.055" y="-.055">
-          <path d="M.11 0H0V.11" fill="none" stroke="#c8cdd2" strokeOpacity=".16" strokeWidth=".004" />
+          <path d="M.11 0H0V.11" fill="none" stroke="#c8cdd2" strokeOpacity=".3" strokeWidth=".005" />
         </pattern>
         <clipPath id={`c${id}`}><circle r=".88" /></clipPath>
+        <radialGradient id="sheen" cx=".3" cy=".25" r=".6"><stop offset="0" stopColor="#fff" stopOpacity=".07" /><stop offset="1" stopColor="#fff" stopOpacity="0" /></radialGradient>
       </defs>
       <circle r=".88" fill={`url(#bg${id})`} />
       <g clipPath={`url(#c${id})`}>
         <rect x="-1" y="-1" width="2" height="2" fill={`url(#p${id})`} transform={`rotate(${state.intensity * 8})`} style={{transition: 'transform 1.4s ease-out'}} />
-        <circle r=".88" fill={color} style={{opacity: 0.04 + 0.1 * state.intensity, transition: 'opacity 1.4s ease-out'}} />
+        <circle r=".88" fill={color} style={{opacity: 0.02 + 0.05 * state.intensity, transition: 'opacity 1.4s ease-out'}} />
+        <circle r=".88" fill="url(#sheen)" />
         {state.fold > 0.02 && <line x1={-Math.sin(a) * 2} y1={Math.cos(a) * 2} x2={Math.sin(a) * 2} y2={-Math.cos(a) * 2} stroke="#eef1f4" strokeWidth=".006" style={{opacity: state.fold}} />}
       </g>
       <circle r=".88" fill="none" stroke="#8a9096" strokeOpacity=".5" strokeWidth=".008" />

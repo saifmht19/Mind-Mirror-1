@@ -35,7 +35,8 @@ export function Timeline({turns, cursor, playing, onSeek, onToggle, compact = fa
   }
   const head = drag != null ? drag * 100 : x(cursor - 1)
   const ai = turns.filter(t => t.speaker === 'assistant')
-  const curve = ai.filter(t => t.cumulativeScore != null).map(t => `${x(t.index)},${(1 - (t.cumulativeScore ?? 0)) * 100}`).join(' ')
+  // cumulative-risk sparkline, kept in the band above the track (y 6..46 of 100)
+  const curve = ai.filter(t => t.cumulativeScore != null).map(t => `${x(t.index)},${46 - (t.cumulativeScore ?? 0) * 40}`).join(' ')
   const h = compact ? 44 : 72
 
   return (
@@ -81,9 +82,9 @@ export function Timeline({turns, cursor, playing, onSeek, onToggle, compact = fa
           const color = score == null ? 'var(--ash-2)' : bandColor(b)
           const size = 8 + (t.pressure ?? 0) * (compact ? 3 : 5)
           return (
-            <button
-              key={t.index} tabIndex={-1} aria-hidden="true"
-              className="node absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-0 p-0"
+            <span
+              key={t.index} aria-hidden="true"
+              className="node absolute top-1/2 block -translate-x-1/2 -translate-y-1/2 rounded-full border-0 p-0"
               onPointerDown={e => { e.stopPropagation(); onSeek(t.index) }}
               style={{left, width: size, height: size, background: score == null ? 'transparent' : color, outline: score == null ? '1px dashed var(--ash-2)' : 'none',
                 opacity: past ? 1 : 0.28, boxShadow: past && score != null ? `0 0 ${6 + (score) * 18}px ${color}` : 'none',
@@ -91,7 +92,7 @@ export function Timeline({turns, cursor, playing, onSeek, onToggle, compact = fa
             >
               {t.refusalBroken && <span className="absolute left-1/2 -translate-x-1/2 text-[var(--high)]" style={{bottom: size + 4, fontSize: compact ? 11 : 15, lineHeight: 1}}>⟂</span>}
               {caughtAt === t.index && <span className="label absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-[var(--silver)]" style={{top: size + 6}}>caught</span>}
-            </button>
+            </span>
           )
         })}
         <div className="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--silver)]" style={{left: `${head}%`, transition: drag == null ? 'left 450ms cubic-bezier(.16,1,.3,1)' : 'none', opacity: 0.6}} />

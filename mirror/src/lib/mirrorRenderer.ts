@@ -14,7 +14,7 @@ export type MirrorHandle = {
 declare global { interface Window { __mirrorStats?: {fps: number; quality: number; frames: number} } }
 
 /** Creates the WebGL Mirror on `canvas`. Throws if WebGL is unavailable (caller shows the SVG fallback). */
-export function createMirror(canvas: HTMLCanvasElement, initial: MirrorState): MirrorHandle {
+export function createMirror(canvas: HTMLCanvasElement, initial: MirrorState, onReady?: () => void): MirrorHandle {
   const renderer = new WebGLRenderer({canvas, alpha: true, antialias: false, powerPreference: 'high-performance', premultipliedAlpha: true})
   const baseDpr = Math.min(window.devicePixelRatio || 1, config.mirror.maxDpr)
   let quality = 1
@@ -58,6 +58,7 @@ export function createMirror(canvas: HTMLCanvasElement, initial: MirrorState): M
     uniforms.uPointer.value.copy(pointer)
     uniforms.uWake.value = Math.min(1, uniforms.uWake.value + dt / 1.6)
     renderer.render(scene, camera)
+    if (frames === 2) onReady?.()
 
     // Adaptive quality: lower resolution when frames stay slower than the budget.
     frames++

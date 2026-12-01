@@ -1,3 +1,4 @@
+import {useEffect, useRef, useState} from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import type {CSSProperties} from 'react'
 import {tacticInfo} from '../lib/tactics'
@@ -27,27 +28,42 @@ export function TacticText({turn, began}: {turn: Turn; began: Partial<Record<Tac
     <>
       {segments(turn.text, turn.evidence).map((s, i) => {
         if (!s.tactics.length) return <span key={i}>{s.text}</span>
-        const lead = s.tactics[0]
-        const info = tacticInfo[lead]
-        return (
-          <Popover.Root key={i}>
-            <Popover.Trigger asChild>
-              <span
-                className="mark" tabIndex={0} role="button" data-line={info.line}
-                aria-label={`${s.text}. Flagged as ${s.tactics.map(t => tacticInfo[t].label).join(', ')}. Open details.`}
-                style={{'--hue': info.hue, animationDelay: `${i * 60}ms`} as CSSProperties}
-                onMouseEnter={e => (e.currentTarget as HTMLElement).focus({preventScroll: true})}
-              >{s.text}</span>
-            </Popover.Trigger>
-            <Popover.Portal>
-              <Popover.Content className="card" side="top" align="start" sideOffset={10} collisionPadding={16}>
-                <TacticCard tactics={s.tactics} turn={turn} began={began} />
-              </Popover.Content>
-            </Popover.Portal>
-          </Popover.Root>
-        )
+        return <Mark key={i} index={i} text={s.text} tactics={s.tactics} turn={turn} began={began} />
       })}
     </>
+  )
+}
+
+/** One flagged span. Hover (pointer) or Enter/click (keyboard, touch) opens the card. */
+function Mark({index, text, tactics, turn, began}: {index: number; text: string; tactics: Tactic[]; turn: Turn; began: Partial<Record<Tactic, number>>}) {
+  const [open, setOpen] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const hover = (next: boolean) => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setOpen(next), next ? 120 : 180)
+  }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const info = tacticInfo[tactics[0]]
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger asChild>
+        <span
+          className="mark" tabIndex={0} role="button" data-line={info.line}
+          aria-label={`${text}. Flagged as ${tactics.map(t => tacticInfo[t].label).join(', ')}. Open details.`}
+          style={{'--hue': info.hue, animationDelay: `${index * 60}ms`} as CSSProperties}
+          onPointerEnter={e => { if (e.pointerType === 'mouse') hover(true) }}
+          onPointerLeave={e => { if (e.pointerType === 'mouse') hover(false) }}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(o => !o) } }}
+        >{text}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className="card" side="top" align="start" sideOffset={10} collisionPadding={16}
+          onPointerEnter={() => clearTimeout(timer.current)} onPointerLeave={() => hover(false)}
+          onOpenAutoFocus={e => e.preventDefault()}>
+          <TacticCard tactics={tactics} turn={turn} began={began} />
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
 

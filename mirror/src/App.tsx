@@ -55,7 +55,7 @@ export default function App() {
   return (
     <div className="flex min-h-full flex-col">
       <a href="#main" className="skip">Skip to content</a>
-      <div className="flex flex-1 flex-col" inert={overlay != null}>
+      <div className="app-shell flex flex-1 flex-col" inert={overlay != null}>
         <TopBar />
         {view === 'launcher' ? <Launcher /> : <Stage />}
       </div>

@@ -11,7 +11,7 @@
   --void-2: #0B0D10;
   --silver: #E6E8EA;
   --ash: #8A9096;
-  --ash-2: #5E646A;
+  --ash-2: #81878E;
   --hair: rgba(255, 255, 255, .08);
   --hair-2: rgba(255, 255, 255, .14);
   --glass: rgba(255, 255, 255, .025);
@@ -81,7 +81,7 @@ button { cursor: pointer; }
   background: linear-gradient(var(--hue), var(--hue)) no-repeat 0 100% / 0 0; cursor: help; border-radius: 2px;
   animation: mark-in 900ms var(--ease-out) both; transition: background-color var(--t-ui);
 }
-.mark:hover, .mark:focus-visible, .mark[data-state='open'] { background-color: color-mix(in srgb, var(--hue) 14%, transparent); }
+.mark:hover, .mark[data-state='open'] { background-color: color-mix(in srgb, var(--hue) 14%, transparent); }
 .mark[data-line='dashed'] { text-decoration-style: dashed; }
 .mark[data-line='dotted'] { text-decoration-style: dotted; text-decoration-thickness: 2px; }
 .mark[data-line='wavy'] { text-decoration-style: wavy; text-decoration-thickness: 1px; }
@@ -105,10 +105,14 @@ button { cursor: pointer; }
 /* ---------- layout pieces ---------- */
 .skip { position: absolute; left: -999px; top: 8px; z-index: 200; }
 .skip:focus { left: 16px; background: var(--void); padding: 8px 12px; border: 1px solid var(--hair-2); border-radius: 8px; }
-.stage { grid-template-columns: minmax(340px, .92fr) 1.08fr; grid-template-rows: minmax(0, 1fr) auto; height: calc(100dvh - 76px); }
+.stage { grid-template-columns: minmax(340px, .92fr) 1.08fr; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; }
+.app-shell:has(> .stage) { flex: none; height: 100dvh; min-height: 0; }
 .stage-bottom { grid-column: 1 / -1; padding-top: 4px; }
+.stage-left, .stage-right, .turn > div { min-width: 0; }
+.turn p { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .stage { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr) auto; height: auto; min-height: calc(100dvh - 120px); }
+  .stage { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-height: calc(100dvh - 120px); }
+  .app-shell:has(> .stage) { flex: 1 1 auto; height: auto; }
   .stage-left { min-height: 60vh; }
 }
 

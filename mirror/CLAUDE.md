@@ -44,6 +44,6 @@ Demo fixtures: `src/fixtures/*.json`, recorded by `scripts/record_fixtures.py` w
 conversations (`scripts/scenarios.json`). Voice condition = synthetic Kokoro speech at scripted speeds.
 
 ## Build order and status
-1. API layer + model + fixtures ✅  2. Layout + design system  3. Chat + tactic highlights  4. Mirror shader
-5. Timeline scrubber  6. Compare mode  7. Voice orb  8. Taxonomy, launcher, polish, a11y, perf.
+1–8 built ✅ (hero redesigned from cracked mirror to lens on user feedback, 2026-12-02).
+Open: Lighthouse cannot launch Chrome on this machine (use scripts/audit.mjs); compare is heavy on software WebGL.
 QA: `npm run qa` writes PNGs to `qa/`; critiques in `qa/critique-<step>.md`.

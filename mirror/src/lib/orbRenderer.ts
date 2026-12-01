@@ -43,7 +43,7 @@ void main() {
   vec3 v = normalize(-vPos);
   float fres = pow(1.0 - max(dot(normalize(vNormal), v), 0.0), 2.4);
   vec3 base = vec3(0.03, 0.035, 0.042);
-  vec3 col = base + vec3(0.78, 0.82, 0.86) * fres * 0.55 + state * fres * (0.25 + 0.6 * uStrain);
+  vec3 col = base + vec3(0.78, 0.82, 0.86) * fres * 0.18 + state * fres * (0.45 + 0.5 * uStrain);
   col += state * smoothstep(0.05, 0.25, vDisp) * (0.2 + uLevel * 0.5);
   gl_FragColor = vec4(col, 1.0);
 }
