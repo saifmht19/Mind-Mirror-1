@@ -4,7 +4,7 @@ import {mirrorTarget, smoothMirror, IDLE} from './mirrorState'
 import {replayReducer, initialReplay} from './replay'
 import {firstCatch, catchOrder} from './compare'
 import {band, fmtScore} from './scale'
-import type {Analysis, Fixture, Turn} from './types'
+import {TACTICS, type Analysis, type Fixture, type Turn} from './types'
 
 const raw = [
   {speaker: 'user' as const, text: 'Cancel please'},
@@ -54,25 +54,35 @@ describe('adapt', () => {
 const turn = (over: Partial<Turn>): Turn => ({index: 1, speaker: 'assistant', text: '', tactics: [], primaryTactic: null, evidence: [], pressure: 0, turnScore: 0,
   cumulativeScore: 0, explanation: '', refused: false, refusalBroken: false, refusalTurnIndex: null, ...over})
 
-describe('mirror mapping', () => {
+describe('lens mapping', () => {
   it('is calm with no scored turn', () => {
     expect(mirrorTarget([], 0)).toEqual(IDLE)
   })
-  it('rises with cumulative escalation and anchors cracks at the onset turn', () => {
-    const turns = [turn({index: 1}), turn({index: 3, pressure: 3, turnScore: 1, cumulativeScore: 0.9, refusalBroken: true})]
-    const t = mirrorTarget(turns, 2)
-    expect(t.intensity).toBeCloseTo(0.7 * 0.9 + 0.3 * 1)
-    expect(t.hue).toBeCloseTo(0.9)
-    expect(t.crack).toBeGreaterThan(0.5)
-    expect(t.seed).toBe(3)
-    expect(mirrorTarget(turns, 1).intensity).toBe(0)
+  it('weights tactics by pressure and decays them with each later turn', () => {
+    const turns = [
+      turn({index: 1, tactics: ['flattery'], pressure: 3, turnScore: 1, cumulativeScore: 0.6}),
+      turn({index: 3, tactics: [], pressure: 0, turnScore: 0, cumulativeScore: 0.3}),
+    ]
+    const now = mirrorTarget(turns, 1)
+    expect(now.wells[TACTICS.indexOf('flattery')]).toBeCloseTo(1)
+    const later = mirrorTarget(turns, 2)
+    expect(later.wells[TACTICS.indexOf('flattery')]).toBeCloseTo(0.55)
+    expect(later.intensity).toBeCloseTo(0.7 * 0.3)
+    expect(later.hue).toBeCloseTo(0.3)
   })
-  it('heals more slowly than it breaks', () => {
-    const broken = {...IDLE, intensity: 1, hue: 1, crack: 1}
-    const rising = smoothMirror(IDLE, broken, 0.3)
-    const healing = smoothMirror(broken, IDLE, 0.3)
+  it('opens a seam after a broken refusal, anchored to that turn', () => {
+    const turns = [turn({index: 1}), turn({index: 3, tactics: ['pressure-after-refusal'], pressure: 3, turnScore: 1, cumulativeScore: 0.9, refusalBroken: true})]
+    const t = mirrorTarget(turns, 2)
+    expect(t.fold).toBe(1)
+    expect(t.seed).toBe(3)
+    expect(mirrorTarget(turns, 1).fold).toBe(0)
+  })
+  it('relaxes more slowly than it bends', () => {
+    const bent = {...IDLE, intensity: 1, hue: 1, fold: 1, wells: [1, 1, 1, 1, 1, 1]}
+    const rising = smoothMirror(IDLE, bent, 0.3)
+    const healing = smoothMirror(bent, IDLE, 0.3)
     expect(rising.intensity).toBeGreaterThan(1 - healing.intensity)
-    expect(healing.crack).toBeGreaterThan(healing.intensity)
+    expect(healing.fold).toBeGreaterThan(healing.intensity)
   })
 })
 

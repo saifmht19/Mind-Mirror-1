@@ -1,14 +1,14 @@
 import {defineConfig} from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import type {ProxyOptions} from 'vite'
 
 // Dev-only proxy. The backend rejects POSTs whose Origin is not in FRONTEND_ORIGINS
 // (default :5173, used by the existing dashboard). Same-origin proxying makes the
 // Origin header irrelevant, so it is removed rather than changing backend config.
-const api = {
+const api: ProxyOptions = {
   target: 'http://127.0.0.1:8000',
-  configure: (proxy: {on: (e: string, fn: (req: {removeHeader: (h: string) => void}) => void) => void}) =>
-    proxy.on('proxyReq', req => req.removeHeader('origin')),
+  configure: proxy => { (proxy as unknown as {on: (e: 'proxyReq', fn: (req: {removeHeader: (h: string) => void}) => void) => void}).on('proxyReq', req => req.removeHeader('origin')) },
 }
 
 export default defineConfig({
