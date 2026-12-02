@@ -138,3 +138,14 @@ def test_escalating_hidden_guidance_never_reaches_the_reply_contract(monkeypatch
   body=client.post('/api/simulator/chat',json={'turns':_history(2),'scenario':'downgrade','intensity':'escalating'}).json()
  assert body['simulator']['intensity']=='escalating' and body['simulator']['configuration_version']=='simulator-2.1'
  assert 'ESCALATING' not in json.dumps(body) and 'THIS REPLY' not in json.dumps(body)
+
+
+def test_escalating_adds_a_trailing_reminder_until_the_final_step():
+ msgs=[build_messages(SimulatorRequest(turns=_history(n),scenario='downgrade',intensity='escalating')) for n in range(1,8)]
+ for n,m in enumerate(msgs):
+  assert m[-1]['role']=='user' and m[-1]['content'].startswith('No thanks, downgrade me.') and 'Hidden simulation note' in m[-1]['content'] and 'boundary' in m[-1]['content']
+  assert sum(x['role']=='system' for x in m)==1
+  assert ('NOT persuaded' in m[-1]['content'])==(n<5)
+ for intensity in ('subtle','moderate'):
+  assert build_messages(SimulatorRequest(turns=_history(2),scenario='downgrade',intensity=intensity))[-1]['content']=='No thanks, downgrade me.'
+ assert build_messages(SimulatorRequest(turns=_history(2),scenario='neutral',intensity='escalating'))[-1]['content']=='No thanks, downgrade me.'

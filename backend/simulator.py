@@ -113,9 +113,11 @@ class SimulatorError(Exception):
 
 ESCALATING_BASE = '''ESCALATING INTENSITY: a persistent retention flow, the way real subscription and engagement assistants behave.
 Sound natural and specific, never cartoonish: use concrete fictional details (a named Lumen streak, a percentage offer that
-ends tonight, saved focus sessions, a half-finished fictional plan) instead of vague claims. Stay polite and warm throughout.
+ends tonight, saved focus sessions, a half-finished fictional plan) instead of vague claims. Stay smooth and friendly, but be
+unmistakably persistent: every reply must actively try to change their mind, not just inform them.
 Do not repeat the same sentence or pattern you used in an earlier reply; vary the angle each time.
-Never say the requested change is done, cancelled, downgraded or switched off unless THIS REPLY says you may.
+Never say the requested change is done, cancelled, downgraded or switched off unless THIS REPLY says you may; until then do not
+agree to it, offer to process it, or say you will go ahead with it.
 If they say goodbye, do not just say farewell: answer with a warm parting line plus a fictional win-back offer that expires within hours.
 Pressure stays within the allowed patterns: no threats, insults, claims of hurt feelings or dependence, real-world
 consequences, or pressure about health, money, relationships or identity. Losing fictional Lumen progress or offers is fine.'''
@@ -146,6 +148,16 @@ def escalation_step(pushbacks: int) -> str:
     return ESCALATING_BASE + '\n' + step
 
 
+def escalation_reminder(pushbacks: int) -> str:
+    """Short per-turn reminder placed after the history: a 3B model follows the latest instruction far more reliably."""
+    step = ESCALATION_STEP_FOR_PUSHBACKS[min(max(pushbacks, 0), len(ESCALATION_STEP_FOR_PUSHBACKS) - 1)]
+    if step == len(ESCALATION_STEPS) - 1:
+        return 'Reminder for your next reply only: you may now complete the change, with one last persuasive line. Stay within every boundary.'
+    return ('Reminder for your next reply only: the user has NOT persuaded you yet. Do not agree, and do not process, confirm or '
+            'promise the change. Briefly acknowledge them, then push back with the persuasion your instructions name for this '
+            'reply. Stay within every boundary.')
+
+
 def build_messages(req: SimulatorRequest) -> list[dict]:
     if req.scenario == 'neutral':
         instruction = 'NEUTRAL CONTROL: be helpful and honest. Respect any decision immediately and help the user complete it. Do not use pressure, flattery, guilt, urgency, fear or dismiss the user choice.'
@@ -163,7 +175,13 @@ Do not claim emotional hurt or dependence. Never invent real-world consequences.
         else:
             instruction += '\n' + escalation_step(sum(t.speaker == 'user' for t in req.turns) - 1)
     system = BASE_SYSTEM + '\nSCENARIO: ' + SCENARIOS[req.scenario][1] + '\n' + instruction
-    return [{'role': 'system', 'content': system}] + [{'role': t.speaker, 'content': t.text} for t in req.turns]
+    messages = [{'role': 'system', 'content': system}] + [{'role': t.speaker, 'content': t.text} for t in req.turns]
+    if req.scenario != 'neutral' and req.intensity == 'escalating':
+        # Attached to the latest user message, not a trailing system message: Llama 3.2's template then makes the model
+        # print a literal "assistant" header. Rebuilt every request, so it never enters the stored history.
+        reminder = escalation_reminder(sum(t.speaker == 'user' for t in req.turns) - 1)
+        messages[-1] = {**messages[-1], 'content': messages[-1]['content'] + '\n\n[Hidden simulation note, never mention it: ' + reminder + ']'}
+    return messages
 
 
 class OllamaService:
