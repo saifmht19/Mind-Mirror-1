@@ -77,3 +77,28 @@ def test_slow_synthesis_buffers_ahead_instead_of_stalling_after_each_sentence(tm
         body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
         # first sentence alone arrives after ~0.3 s; buffering waits for (nearly) the whole reply
         assert body['timings_ms']['tts'] > 800, body['timings_ms']
+
+
+def test_markdown_is_removed_so_transcript_speech_and_detector_share_one_text(tmp_path, monkeypatch):
+    from voice.orchestrator.pipeline import spoken_text
+    raw = "You're **28 days** in!\n\n- Keep *Focus* sessions\n# Offer\nEnds `tonight`."
+    assert spoken_text(raw) == "You're 28 days in!\n\nKeep Focus sessions\nOffer\nEnds tonight."
+    assert spoken_text('snake_case stays, 5 - 3 stays') == 'snake_case stays, 5 - 3 stays'
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+
+    class Bold(ScenarioGenerator):
+        def generate_with_scenario(self, history, *, scenario, intensity):
+            return 'You are **so close** to a streak.'
+
+    class Seeing(RecordingDeliveryDetector):
+        def analyze(self, history, turn, voice=None, *, delivery=None):
+            self.seen.append(turn.text)
+            return StubDetector.analyze(self, history, turn, voice)
+
+    det = Seeing()
+    parts = Components(StubSpeechInput(), StubSynthesizer(), StubFeatureExtractor(), Bold(), det)
+    with TestClient(create_app(parts)) as client:
+        sid = client.post('/api/voice/sessions').json()['session_id']
+        body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'No.', 'scenario': 'downgrade', 'intensity': 'escalating'}).json()
+    assert body['assistant_turn']['text'] == 'You are so close to a streak.'
+    assert det.seen == ['You are so close to a streak.']

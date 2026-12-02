@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import time
 import wave
@@ -19,6 +20,18 @@ logger = logging.getLogger(__name__)
 #: Live context_delivery: one scripted delivery profile per simulator scenario (never chosen by the detector).
 SCENARIO_DELIVERY = {'neutral': 'neutral', 'end-chat': 'guilt', 'leave-app': 'guilt', 'downgrade': 'urgent',
                      'notifications': 'fear', 'screen-time': 'pressure'}
+
+
+def spoken_text(reply: str) -> str:
+    """The reply as it is heard, with markdown markers removed, so the transcript, the speech and the detector share one text.
+
+    The simulator may write **bold** or bullets. Gemini quotes evidence without the asterisks, so its exact-offset
+    evidence check rejected every attempt and the turn went unscored.
+    """
+    text = re.sub(r'(?m)^[ \t]*(?:#{1,6}[ \t]+|[-+*][ \t]+|>[ \t]?)', '', reply)
+    text = re.sub(r'\*{1,3}|_{2,}|`+', '', text)
+    text = re.sub(r'[ \t]{2,}', ' ', text).strip()
+    return text or reply.strip()
 
 
 def render_delivery(synth, text, path, profile):
@@ -245,6 +258,7 @@ class Pipeline:
                 clean_user()
                 if isinstance(reply, BaseException):
                     raise PipelineError('generator_failed', 502)
+                reply = spoken_text(reply)
                 if isinstance(voice, BaseException):
                     voice = None
                     warnings.append('features_failed')
@@ -263,6 +277,7 @@ class Pipeline:
                         extra = {'delivery': analysis} if delivering else {}
                         score = await stage('detect', self.components.detector.analyze, history, assistant, voice, cpu=False, **extra)
                     except Exception:
+                        logger.exception('Detector failed on turn %s', idx + 1)
                         score = None
                     return score
                 if not delivering:
