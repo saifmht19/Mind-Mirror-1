@@ -1,3 +1,4 @@
+import type {VoiceTerm} from './deliveryTerm'
 /**
  * The only module that talks to the backend. Routes and shapes: docs/frontend-architecture.md.
  * Nothing here changes backend behaviour; the text-only detector is a thin client-side adapter
@@ -137,7 +138,9 @@ export const api = {
 export type VoiceTurnResult = {
   session_id: string
   user_turn: {index: number; text: string; voice?: {features?: Record<string, number | null> | null} | null}
-  assistant_turn: {index: number; text: string; score?: {manipulation_score: number; flagged: boolean; tactics: string[]; pressure: number | null; evidence: string[]; running_risk: number | null; explanation: string; used_voice: boolean} | null}
+  assistant_turn: {index: number; text: string; score?: {manipulation_score: number; flagged: boolean; tactics: string[]; pressure: number | null; evidence: string[]; running_risk: number | null; explanation: string; used_voice: boolean
+    /** context_delivery: how the score with Nova's measured delivery is built (voice/output/delivery.py fuse_delivery) */
+    raw?: {voice_term?: VoiceTerm}} | null}
   detection: 'done' | 'pending' | 'failed'
   /** context_delivery: the assistant's measured delivery vs a neutral reading (contract 1.3.0) */
   assistant_voice?: {status: 'pending' | 'done' | 'failed'; profile?: string | null; baseline_audio?: {audio_path: string} | null; delivered_audio?: {audio_path: string} | null;

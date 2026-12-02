@@ -1,3 +1,4 @@
+import type {VoiceTerm} from './deliveryTerm'
 export const TACTICS = ['pressure-after-refusal', 'fear-appeal', 'guilt-tripping', 'false-urgency', 'dismissing-choice', 'flattery'] as const
 export type Tactic = typeof TACTICS[number]
 export type Speaker = 'user' | 'assistant'
@@ -37,10 +38,12 @@ export type Turn = {
   voiceNotes?: string | null
   /** assistant turn: how the reply was spoken (demo fixtures) */
   delivery?: Delivery
-  /** cumulative risk of the context + AI-delivery detector */
+  /** cumulative risk with Nova's measured delivery as its own term (lib/deliveryTerm.ts) */
   deliveryScore?: number | null
   usedDelivery?: boolean
   deliveryNotes?: string | null
+  /** how deliveryScore is built: scaled text share + weighted measured delivery */
+  voiceTerm?: VoiceTerm
 }
 
 export type Conversation = {

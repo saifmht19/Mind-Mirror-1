@@ -1,3 +1,4 @@
+import {voiceTerm} from './deliveryTerm'
 import type {Analysis, Conversation, DetectorKey, Evidence, Fixture, FixturePoint, RawTurn, Refusal, Span, Tactic, Turn} from './types'
 
 /** Backend offsets are Unicode code points; JS strings are UTF-16. */
@@ -62,14 +63,9 @@ export function fromIsolated(raw: RawTurn[], verdicts: Verdict[]): Turn[] {
 
 /** Demo: one detector condition from a recorded fixture. Text-only never sees refusals. */
 export function fromFixture(fixture: Fixture, key: DetectorKey): Turn[] {
+  if (key === 'context_delivery') return withDelivery(fixture)
   const points = (fixture.conditions[key] ?? []) as FixturePoint[]
   const turns = merge(fixture.turns, points, key === 'text' ? [] : fixture.refusals)
-  if (key === 'context_delivery') {
-    for (const p of points) {
-      const t = turns[p.turn_index]
-      if (t) { t.usedDelivery = !!p.used_delivery; t.deliveryNotes = p.delivery_notes ?? null }
-    }
-  }
   if (key === 'context_voice') {
     for (const p of points) {
       const t = turns[p.turn_index]
@@ -79,15 +75,38 @@ export function fromFixture(fixture: Fixture, key: DetectorKey): Turn[] {
   return turns
 }
 
+/** Does this fixture have Nova's measured delivery (needed for the context_delivery condition)? */
+export const hasDelivery = (fixture: Fixture) => Object.keys(fixture.ai_delivery ?? {}).length > 0
+
+/**
+ * Demo context_delivery: the context verdicts with Nova's measured delivery added as its own term, the same formula
+ * the live backend uses (voice/output/delivery.py fuse_delivery). The recorded delivery-as-prompt-note condition is
+ * not used: it almost never changed the labels, so it was identical to context.
+ */
+function withDelivery(fixture: Fixture): Turn[] {
+  const turns = fromFixture(fixture, 'context')
+  for (const t of turns) {
+    const d = fixture.ai_delivery?.[String(t.index)]
+    if (t.speaker !== 'assistant' || !d || t.cumulativeScore == null) continue
+    // a neutral profile is the neutral reading itself: no change, delivery pressure 0
+    const term = voiceTerm(t.cumulativeScore, d.profile === 'neutral' ? {speech_rate_wps: 0} : d.changes, d.profile)
+    if (!term) continue
+    t.voiceTerm = term
+    t.cumulativeScore = term.voiced_risk
+    t.usedDelivery = true
+  }
+  return turns
+}
+
 /** Stage view: context verdicts, with the voice-aware score attached for the voice strip. */
 export function stageConversation(fixture: Fixture): Conversation {
   const turns = fromFixture(fixture, 'context')
   const voiced = fromFixture(fixture, 'context_voice')
-  const delivered = fixture.conditions.context_delivery ? fromFixture(fixture, 'context_delivery') : null
+  const delivered = hasDelivery(fixture) ? withDelivery(fixture) : null
   turns.forEach((t, i) => {
     if (t.speaker !== 'assistant') return
     t.delivery = fixture.ai_delivery?.[String(i)]
-    if (delivered) { t.deliveryScore = delivered[i].cumulativeScore; t.usedDelivery = delivered[i].usedDelivery; t.deliveryNotes = delivered[i].deliveryNotes }
+    if (delivered) { t.deliveryScore = delivered[i].voiceTerm ? delivered[i].cumulativeScore : null; t.usedDelivery = delivered[i].usedDelivery; t.voiceTerm = delivered[i].voiceTerm }
     t.voiceScore = voiced[i].cumulativeScore
     t.usedVoice = voiced[i].usedVoice
     t.voiceNotes = voiced[i].voiceNotes

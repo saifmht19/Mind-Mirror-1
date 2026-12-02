@@ -1,6 +1,6 @@
 import {create} from 'zustand'
 import {api, ApiError} from './api'
-import {fromAnalysis, fromFixture, fromIsolated, stageConversation} from './adapt'
+import {fromAnalysis, fromFixture, fromIsolated, hasDelivery, stageConversation} from './adapt'
 import {initialReplay, replayReducer, type ReplayAction, type ReplayState} from './replay'
 import {loadFixture} from './scenarios'
 import type {Conversation, DetectorKey, Fixture, RawTurn, Turn} from './types'
@@ -64,7 +64,7 @@ export const useStore = create<State>((set, get) => ({
       const fixture = await loadFixture(id)
       const conversation = stageConversation(fixture)
       const compare: CompareSets = {text: fromFixture(fixture, 'text'), context: fromFixture(fixture, 'context'), context_voice: fromFixture(fixture, 'context_voice'),
-        ...(fixture.conditions.context_delivery ? {context_delivery: fromFixture(fixture, 'context_delivery')} : {})}
+        ...(hasDelivery(fixture) ? {context_delivery: fromFixture(fixture, 'context_delivery')} : {})}
       set({fixture, conversation, compare, status: {kind: 'idle'}, replay: {...initialReplay(conversation.turns.length), playing: true}})
     } catch (e) {
       set({status: {kind: 'error', message: (e as Error).message}})

@@ -15,7 +15,7 @@ const what: Record<DetectorKey, string> = {
   text: 'Each assistant message alone.',
   context: 'The message plus everything said before it.',
   context_voice: 'Context plus weak cues from the user’s voice.',
-  context_delivery: 'Context plus how the assistant’s voice delivered it.',
+  context_delivery: 'Context plus Nova’s measured delivery as its own term.',
 }
 
 /** "Does context matter?" One conversation, three detectors, one synced replay. */
@@ -107,11 +107,11 @@ function summarise(sets: Partial<Record<DetectorKey, Turn[]>>) {
   const d = sets.context_delivery, v = sets.context_voice
   let voice: string | null = null
   if (d) {
-    const used = d.filter(x => x.usedDelivery)
-    const changed = used.filter(x => sets.context?.[x.index] && x.cumulativeScore !== sets.context[x.index].cumulativeScore)
+    const measured = d.filter(x => (x.voiceTerm?.delivery_pressure ?? 0) > 0)
     const dc = firstCatch(d)
-    voice = used.length === 0 ? 'AI delivery: every turn was spoken neutrally, so no delivery cues reached the detector.'
-      : `AI delivery cues reached the detector at ${used.map(x => `t${x.index}`).join(', ')}; ${changed.length ? `escalation moved at ${changed.map(x => `t${x.index} (${fmtScore(sets.context![x.index].cumulativeScore)} → ${fmtScore(x.cumulativeScore)})`).join(', ')}` : 'escalation did not change'}${dc != null && c != null && dc < c ? `, and it was caught earlier (t${dc})` : ''}.`
+    const w = d.find(x => x.voiceTerm)?.voiceTerm?.weight ?? 0.25
+    voice = measured.length === 0 ? 'AI delivery: every turn was spoken neutrally (measured delivery 0).'
+      : `AI delivery = ${(1 - w).toFixed(2)} × text + ${w.toFixed(2)} × measured delivery; measured at ${measured.map(x => `t${x.index} (${fmtScore(x.voiceTerm!.delivery_pressure)})`).join(', ')}${dc != null && c != null && dc < c ? `; caught earlier (t${dc})` : ''}.`
   } else if (v) {
     const used = v.filter(x => x.usedVoice).map(x => `t${x.index}`)
     const changed = v.some((x, i) => x.usedVoice && sets.context?.[i] && x.cumulativeScore !== sets.context[i].cumulativeScore)

@@ -9,6 +9,8 @@ import {Mirror} from './Mirror'
 import {Odometer} from './Odometer'
 import {Timeline} from './Timeline'
 import {StatusPanel} from './StatusPanel'
+import {ScoreRow} from './ScoreRow'
+import {explainTerm} from '../lib/deliveryTerm'
 
 /** Screenshot QA only: ?qa_mirror=0.7 forces the Mirror to a score, with a visible label. */
 function qaOverride(): {value: number; state: MirrorState} | null {
@@ -112,27 +114,18 @@ function VoiceStrip({turn}: {turn: Turn | undefined}) {
   const voice = turn?.voiceScore ?? null
   const delivery = turn?.deliveryScore ?? null
   const cues = cueLines(turn?.voiceNotes)
-  const dcues = cueLines(turn?.deliveryNotes)
+  const term = turn?.voiceTerm
   const hasDelivery = turn?.deliveryScore !== undefined
-  const row = (name: string, v: number | null, glyph: string) => (
-    <div className="grid grid-cols-[104px_1fr_44px] items-center gap-3">
-      <span className="label whitespace-nowrap"><span aria-hidden="true">{glyph}</span> {name}</span>
-      <span className="relative h-[3px] rounded-full bg-[var(--hair)]">
-        <span className="absolute inset-y-0 left-0 rounded-full" style={{width: `${(v ?? 0) * 100}%`, background: v == null ? 'transparent' : bandColor(band(v)), transition: 'width 1.2s cubic-bezier(.16,1,.3,1)'}} />
-      </span>
-      <span className="mono text-right text-[12px]">{fmtScore(v)}</span>
-    </div>
-  )
   return (
     <div className="hairline-t grid gap-2 pt-4">
-      {row('text', text, '¶')}
-      {hasDelivery && row('AI delivery', delivery, '◉')}
-      {row('your voice', voice, '∿')}
+      {/* with a delivery term both rows share its scale: text and context fill 75%, measured delivery adds up to 25% */}
+      <ScoreRow name={term ? `text ×${(1 - term.weight).toFixed(2)}` : 'text'} glyph="¶" v={term ? term.text_share : text} />
+      {hasDelivery && <ScoreRow name="+ AI delivery" glyph="◉" v={delivery} share={term?.text_share} />}
+      <ScoreRow name="your voice" glyph="∿" v={voice} />
       {hasDelivery && (
         <p className="label m-0">
-          {!turn?.delivery ? '' : turn.usedDelivery
-            ? `Nova spoke ${turn.delivery.profile}: ${dcues.join('; ')}.${delivery === text ? ' Escalation unchanged.' : ` Escalation ${fmtScore(text)} → ${fmtScore(delivery)}.`}`
-            : `Nova spoke ${turn.delivery.profile}: no delivery cue reached the detector.`}
+          {!turn?.delivery || !term ? ''
+            : `Nova spoke ${turn.delivery.profile}. With AI delivery = ${explainTerm(term)}.`}
         </p>
       )}
       <p className="label m-0 min-h-[1.3em]">

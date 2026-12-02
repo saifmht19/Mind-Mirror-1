@@ -5,6 +5,7 @@ import {mirrorTarget, smoothMirror, IDLE} from './mirrorState'
 import {replayReducer, initialReplay} from './replay'
 import {firstCatch, catchOrder} from './compare'
 import {band, fmtScore} from './scale'
+import {deliveryPressure, fuseRisk} from './deliveryTerm'
 import {TACTICS, type Analysis, type Fixture, type Turn} from './types'
 
 const raw = [
@@ -125,11 +126,24 @@ describe('AI delivery', () => {
     conditions: {text: [], context: [base, {...base, turn_index: 3, pressure: 2, risk: 0.6}], context_voice: [base, {...base, turn_index: 3, pressure: 2, risk: 0.6}],
       context_delivery: [{...base, used_delivery: false}, {...base, turn_index: 3, pressure: 3, risk: 0.9, used_delivery: true, delivery_notes: 'AI DELIVERY:\n- speaking pace up 22%'}]},
     ai_delivery: {'3': {profile: 'urgent', description: 'Rushed.', duration_s: 2, audio: 'audio/x/t3.wav', changes: {speech_rate_wps: 0.22, mean_pause_s: -0.1}}}} as unknown as Fixture
-  it('attaches delivery, its score and its notes to stage turns', () => {
+  it('adds measured delivery as its own term to the context score', () => {
     const t = stageConversation(fx).turns[3]
     expect(t.delivery?.profile).toBe('urgent')
-    expect(t).toMatchObject({cumulativeScore: 0.6, deliveryScore: 0.9, usedDelivery: true})
-    expect(fromFixture(fx, 'context_delivery')[1].usedDelivery).toBe(false)
+    // pace +22% (capped at 1) and pauses -10% (0.5): pressure 0.75; 0.75 x 0.6 + 0.25 x 0.75
+    expect(t).toMatchObject({cumulativeScore: 0.6, deliveryScore: 0.6375, usedDelivery: true})
+    expect(t.voiceTerm).toMatchObject({text_context_risk: 0.6, text_share: 0.45, delivery_pressure: 0.75})
+    const d = fromFixture(fx, 'context_delivery')
+    expect(d[3].cumulativeScore).toBe(0.6375)
+    expect(d[1].usedDelivery).toBeFalsy() // no measured delivery for that turn: stays the context score
+    expect(d[1].cumulativeScore).toBe(0)
+  })
+  it('delivery formula matches voice/output/delivery.py', () => {
+    expect(deliveryPressure({a: 0, b: null})).toBe(0)
+    expect(deliveryPressure({a: null})).toBeNull()
+    expect(deliveryPressure({a: -0.1, b: 0.6})).toBe(0.75)
+    expect(fuseRisk(1, 0)).toEqual({share: 0.75, voiced: 0.75})
+    expect(fuseRisk(1, 0.6)).toEqual({share: 0.75, voiced: 0.9})
+    expect(fuseRisk(0, 1)).toEqual({share: 0, voiced: 0.25})
   })
   it('names the largest measured change and ignores noise', () => {
     expect(topChange(fx.ai_delivery!['3'])).toBe('pace +22%')

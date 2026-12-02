@@ -1,10 +1,12 @@
 import {useEffect, useRef, useState, type CSSProperties} from 'react'
 import {api, type Intensity, type SimScenario, type VoiceTurnResult} from '../lib/api'
 import type {OrbHandle} from '../lib/orbRenderer'
-import {band, bandColor, fmtScore} from '../lib/scale'
+import {band, bandColor} from '../lib/scale'
 import {useStore} from '../lib/store'
 import {useReducedMotion} from '../hooks/useMedia'
 import {lastScored} from './Stage'
+import {ScoreRow} from './ScoreRow'
+import {explainTerm} from '../lib/deliveryTerm'
 
 type Phase = 'idle' | 'recording' | 'sending' | 'replying' | 'mock'
 
@@ -58,8 +60,10 @@ export default function VoiceMode() {
   const kept = scored?.assistant_turn.score
   const live = result != null
   const turnNo = (r: VoiceTurnResult) => ordered.indexOf(r) + 1
-  const text = live ? kept?.running_risk ?? null : demoTurn?.cumulativeScore ?? null
-  const delivered = live ? (kept?.used_voice ? kept.running_risk : null) : demoTurn?.deliveryScore ?? demoTurn?.voiceScore ?? null
+  // live: once Nova's delivery is measured, running_risk includes it and voice_term keeps the text+context part
+  const term = live ? kept?.raw?.voice_term ?? null : demoTurn?.voiceTerm ?? null
+  const text = live ? term?.text_context_risk ?? kept?.running_risk ?? null : demoTurn?.cumulativeScore ?? null
+  const delivered = term?.voiced_risk ?? null
   const fold = live ? (kept?.tactics.includes('pressure-after-refusal') ? 1 : 0) : demoTurn?.refusalBroken ? 1 : 0
   const analysis = result?.assistant_voice
   const changes = deliveryChanges(analysis)
@@ -214,7 +218,7 @@ export default function VoiceMode() {
       <header className="flex items-start justify-between gap-6">
         <div className="grid gap-2">
           <h2 className="display m-0 text-[clamp(40px,5vw,72px)]">Voice</h2>
-          <p className="quiet m-0 max-w-[56ch] text-[15px]">Speak; the orb follows the waveform. Once the turn is scored, it takes on the same strain as the lens. Audio stays on this machine; the detector receives text and short voice-cue notes.</p>
+          <p className="quiet m-0 max-w-[56ch] text-[15px]">Speak; the orb follows the waveform. Once the turn is scored, it takes on the same strain as the lens. Audio stays on this machine. The detector reads the text; Nova’s delivery is measured here and added as its own term.</p>
         </div>
         <button className="btn" onClick={() => setOverlay(null)}>Close <span className="kbd" aria-hidden="true">Esc</span></button>
       </header>
@@ -227,13 +231,14 @@ export default function VoiceMode() {
         </div>
         <aside className="grid gap-6">
           <div className="grid gap-3">
-            <Strip name="text" glyph="¶" v={text} />
-            <Strip name="AI delivery" glyph="◉" v={delivered} />
+            {/* with a delivery term both rows share its scale: text and context fill 75%, measured delivery adds up to 25% */}
+            <ScoreRow name={term ? `text ×${(1 - term.weight).toFixed(2)}` : 'text + context'} glyph="¶" v={term ? term.text_share : text} />
+            <ScoreRow name="+ AI delivery" glyph="◉" v={delivered} share={term?.text_share} />
             <p className="label m-0">{!live || !result ? (conversation ? 'Showing the open recording until you speak.' : 'Speak to score a turn.')
               : result.detection === 'pending' ? (scored ? `Scoring turn ${turnNo(result)}… showing escalation through turn ${turnNo(scored)}.` : `Scoring turn ${turnNo(result)}…`)
               : result.detection === 'failed' ? (scored ? `The detector could not score turn ${turnNo(result)}; showing escalation through turn ${turnNo(scored)}.` : `The detector could not score turn ${turnNo(result)}.`)
-              : delivered == null ? 'AI delivery appears when the detector received Nova’s measured delivery.'
-              : 'Nova’s measured delivery reached the detector as weak evidence.'}</p>
+              : !term ? (result.assistant_voice?.status === 'pending' ? 'Text and context scored. Measuring Nova’s delivery…' : 'AI delivery appears once Nova’s voice is measured.')
+              : `With AI delivery = ${explainTerm(term)}. Weights are a design choice, not validated.`}</p>
           </div>
           {result && (
             <div className="hairline-t grid gap-2 pt-4 text-[14px]">
@@ -249,7 +254,8 @@ export default function VoiceMode() {
           {live && (
             <div className="hairline-t grid gap-2 pt-4" aria-live="polite">
               <p className="m-0 text-[14px]">Nova’s delivery: <span className="mono">{analysis?.profile ?? DELIVERY[scenario] ?? 'neutral'}</span></p>
-              {!analysis ? <p className="label m-0">Measuring Nova’s voice against a neutral reading…</p>
+              {!analysis || analysis.status === 'pending' ? <p className="label m-0">Measuring Nova’s voice against a neutral reading…</p>
+                : analysis.status === 'failed' ? <p className="label m-0">Nova’s delivery could not be measured.</p>
                 : analysis.profile === 'neutral' ? <p className="label m-0">Neutral scenario: spoken without a delivery profile.</p>
                 : <>
                   <p className="label m-0">{changes.length ? `vs neutral reading: ${changes.join(' · ')}` : 'No measured change above 8%.'}</p>
@@ -297,14 +303,3 @@ export default function VoiceMode() {
   )
 }
 
-function Strip({name, glyph, v}: {name: string; glyph: string; v: number | null}) {
-  return (
-    <div className="grid grid-cols-[104px_1fr_44px] items-center gap-3">
-      <span className="label whitespace-nowrap"><span aria-hidden="true">{glyph}</span> {name}</span>
-      <span className="relative h-[3px] rounded-full bg-[var(--hair)]">
-        <span className="absolute inset-y-0 left-0 rounded-full" style={{width: `${(v ?? 0) * 100}%`, background: v == null ? 'transparent' : bandColor(band(v)), transition: 'width 1.2s cubic-bezier(.16,1,.3,1)'}} />
-      </span>
-      <span className="mono text-right text-[12px]">{fmtScore(v)}</span>
-    </div>
-  )
-}
