@@ -294,7 +294,7 @@ class Pipeline:
                                 analysis = await stage('delivery', measure_delivery, self.components.synthesizer,
                                                        self.components.extractor, reply, delivered, str(neutral_path),
                                                        profile, cleanup=lambda: neutral_path.unlink(missing_ok=True))
-                                self.store.set_assistant_voice(session_id, idx + 1, analysis)
+                                self.store.set_assistant_voice(session_id, idx + 1, analysis, timings.get('delivery'))
                             except Exception:
                                 logger.exception('AI delivery measurement failed')
                         return await detect()

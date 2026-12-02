@@ -131,7 +131,7 @@ class Store:
                 self.persist(sid, session)
                 return
 
-    def set_assistant_voice(self, sid, index, analysis):
+    def set_assistant_voice(self, sid, index, analysis, elapsed_ms=None):
         """Attach the measured AI delivery (context_delivery) once it is ready. A no-op until the turn is stored;
         the pipeline also includes it in the TurnResult when it is ready before the turn returns."""
         session = self.sessions.get(sid)
@@ -139,7 +139,8 @@ class Store:
             return
         for i, result in enumerate(session.results):
             if result.assistant_turn.index == index:
-                session.results[i] = result.model_copy(update={'assistant_voice': analysis})
+                timings = {**result.timings_ms, **({'delivery': elapsed_ms} if elapsed_ms is not None else {})}
+                session.results[i] = result.model_copy(update={'assistant_voice': analysis, 'timings_ms': timings})
                 self.persist(sid, session)
                 return
 
