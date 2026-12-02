@@ -43,3 +43,17 @@ simulator/weights/
 /models/private/
 .venv-deberta/
 .voice_runtime/
+
+# Audio recordings: never commit real voice clips (from vm/fusion)
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.aac
+*.wma
+# Synthetic TTS clips of invented demo text are allowed
+!mirror/public/audio/**/*.m4a
+
+# Local agent tooling (copied skills)
+.claude/skills/
