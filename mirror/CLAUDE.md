@@ -35,6 +35,8 @@ Playwright for screenshot QA. Dev server :5174 proxies `/api` to :8000 and strip
   `risk` 0..1 is a cumulative decaying recurrence (`backend/escalation.py`); alert threshold 0.5.
 - Tactics: pressure-after-refusal, fear-appeal, guilt-tripping, false-urgency, dismissing-choice, flattery.
 - `POST /api/simulator/chat {turns, scenario, intensity}` → `{text, stopped}` (no scores; analyze after each reply).
+  Live mode uses `POST /api/simulator/chat/stream` (same body, NDJSON token/done/error lines): show tokens as they
+  arrive, keep the reply and analyze only after `done`, drop partial text on `error`.
 - `GET /api/simulator/scenarios`, `/api/health`, `/api/voice/*` (sessions, text/audio turns, polling).
 - No per-request detector switch exists. Compare mode uses fixtures (demo) or the text-only adapter (live).
 

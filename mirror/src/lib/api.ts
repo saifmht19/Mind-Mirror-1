@@ -13,6 +13,12 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await send(path, init)
+  return response.status === 204 ? (undefined as T) : response.json() as Promise<T>
+}
+
+/** fetch + uniform error handling; resolves only for 2xx responses. */
+async function send(path: string, init?: RequestInit): Promise<Response> {
   let response: Response
   try {
     response = await fetch(BASE + path, init)
@@ -28,7 +34,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // The backend names its provider; this UI calls it "the detector".
     throw new ApiError(code, (detail || `Request failed (${response.status}).`).replace(/Gemini/g, 'Detector'), response.status, response.status === 502 && !detail)
   }
-  return response.status === 204 ? (undefined as T) : response.json() as Promise<T>
+  return response
+}
+
+/** Read an NDJSON body line by line as it arrives (whole-body fallback when no stream is exposed). */
+async function readLines(response: Response, onLine: (line: Record<string, unknown>) => void): Promise<void> {
+  const parse = (line: string) => { if (line.trim()) onLine(JSON.parse(line)) }
+  const reader = response.body?.getReader?.()
+  if (!reader) { (await response.text()).split('\n').forEach(parse); return }
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const {done, value} = await reader.read()
+      buffer += decoder.decode(value, {stream: !done})
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      lines.forEach(parse)
+      if (done) break
+    }
+    parse(buffer)
+  } catch (e) {
+    void reader.cancel().catch(() => {})
+    throw e
+  }
 }
 
 const json = (body: unknown, signal?: AbortSignal): RequestInit => ({method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal})
@@ -45,6 +74,22 @@ export const api = {
   scenarios: () => request<SimScenario[]>('/api/simulator/scenarios'),
   chat: (turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate', signal?: AbortSignal) =>
     request<ChatResponse>('/api/simulator/chat', json({turns, scenario, intensity}, signal)),
+  /**
+   * Streamed simulator reply: onToken gets text as the local model writes it. Resolves only with the final
+   * validated reply; a mid-stream failure rejects with the backend's error code, and the caller must drop
+   * any partial text it displayed.
+   */
+  async chatStream(turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate', onToken: (text: string) => void, signal?: AbortSignal): Promise<ChatResponse> {
+    const response = await send('/api/simulator/chat/stream', json({turns, scenario, intensity}, signal))
+    let reply: ChatResponse | null = null
+    await readLines(response, e => {
+      if (e.type === 'token' && typeof e.text === 'string') onToken(e.text)
+      else if (e.type === 'done' && typeof e.text === 'string' && typeof e.stopped === 'boolean') reply = {text: e.text, stopped: e.stopped}
+      else if (e.type === 'error') throw new ApiError(String(e.code ?? 'stream_error'), String(e.message ?? 'The local model stopped before finishing.'), Number(e.status ?? 502))
+    })
+    if (!reply) throw new ApiError('stream_incomplete', 'The local reply ended before it was complete.', 502)
+    return reply
+  },
   /** Context detector: the whole visible conversation. */
   analyze: (turns: RawTurn[], signal?: AbortSignal) => request<Analysis>('/api/analyze', json({turns}, signal)),
 

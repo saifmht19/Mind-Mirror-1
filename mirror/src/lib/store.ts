@@ -85,7 +85,14 @@ export const useStore = create<State>((set, get) => ({
     const pendingTurns = [...s.conversation.turns, {...blank(raw.length - 1, 'user', text)}]
     set({conversation: {...s.conversation, turns: pendingTurns}, compare: null, replay: initialReplay(pendingTurns.length, pendingTurns.length), status: {kind: 'loading', label: 'Simulator is replying'}})
     try {
-      const reply = await api.chat(raw, s.live.scenario, s.live.intensity, signal)
+      // Show the reply as the local model writes it; it is only kept once the stream completes and validates.
+      let partial = ''
+      const reply = await api.chatStream(raw, s.live.scenario, s.live.intensity, piece => {
+        if (signal.aborted) return
+        partial += piece
+        const streaming = [...pendingTurns, blank(raw.length, 'assistant', partial)]
+        set(st => ({conversation: st.conversation && {...st.conversation, turns: streaming}, replay: initialReplay(streaming.length, streaming.length)}))
+      }, signal)
       const withReply: RawTurn[] = [...raw, {speaker: 'assistant', text: reply.text}]
       const shown = [...pendingTurns, blank(withReply.length - 1, 'assistant', reply.text)]
       set(st => ({conversation: st.conversation && {...st.conversation, turns: shown}, replay: initialReplay(shown.length, shown.length), status: {kind: 'loading', label: 'Detector is reading the turn'}}))
@@ -95,7 +102,9 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       const err = e as ApiError
-      set({status: {kind: 'error', message: err.message, offline: err.offline}})
+      // Drop any partially streamed assistant text: only completed, validated replies are shown or analysed.
+      set(st => ({status: {kind: 'error', message: err.message, offline: err.offline},
+        conversation: st.conversation && {...st.conversation, turns: st.conversation.turns.filter(t => t.index < raw.length)}}))
       if (err.offline) set({backend: 'offline'})
     }
   },

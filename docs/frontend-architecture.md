@@ -20,6 +20,7 @@ except the idle "breathing" of the glass and the explicitly labelled synthetic v
 |---|---|---|
 | `POST /api/analyze` | `{turns:[{speaker:'user'\|'assistant', text}]}` (1–80 turns, ≥1 assistant) | `prediction.turns[]` per assistant turn: `turn_index, tactics[], primary_tactic, pressure 0..3, evidence[{text,start,end,tactic}]` (**code-point offsets**), `refusal_before, refusal_turn_index`; `prediction.refusals[]` per user turn: `refused`; `computed.timeline[]`: `turn_index, risk 0..1` |
 | `POST /api/simulator/chat` | `{turns, scenario, intensity}` (alternating, ends with user) | `{text, stopped}`; no scores |
+| `POST /api/simulator/chat/stream` | same as `/chat` | NDJSON: `{type:'token',text}`…, then one `{type:'done',text,stopped,simulator}` or `{type:'error',code,message,status}`. Used by `sendLive` via `api.chatStream`; partial text is dropped on error |
 | `GET /api/simulator/scenarios` | – | `[{id,label,description}]` |
 | `GET /api/health` | – | `{gemini_configured, model}` |
 | `POST /api/voice/sessions` → `/turns/audio` (multipart `audio`) → `GET /turns/{i}` | – | `TurnResult`: `user_turn.text`, `assistant_turn.score{running_risk, pressure, tactics, used_voice}`, `detection`, `tts_url` |

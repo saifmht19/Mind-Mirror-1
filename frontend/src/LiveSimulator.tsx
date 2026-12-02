@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Activity, Bot, CheckCircle2, CircleStop, Download, Lock, LoaderCircle, Play, RefreshCw, Send, ShieldCheck, Sparkles, User } from 'lucide-react'
 import type { Analysis, Turn } from './types'
-import { api, download, providerNeutralText } from './utils'
+import { api, download, ndjson, providerNeutralText } from './utils'
 import { Badge, TacticText, riskColor } from './tactics'
 import { Pill, PressureDots, RiskGauge, RiskTimeline, TacticMeters, summarize } from './instruments'
 
@@ -33,6 +33,22 @@ export function parseChatResponse(value: unknown): ChatResponse {
   return obj as ChatResponse
 }
 
+/**
+ * Stream a local reply from /api/simulator/chat/stream. onToken receives text as it is generated; the
+ * returned reply is accepted only from the final validated "done" event. An "error" event (or a stream
+ * that ends without "done") throws, and the caller must discard the partial text it showed.
+ */
+export async function streamChat(body: { turns: Turn[]; scenario: Scenario; intensity: Intensity }, signal: AbortSignal, onToken: (text: string) => void): Promise<ChatResponse> {
+  let final: unknown = null
+  await ndjson('/api/simulator/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }, event => {
+    if (event.type === 'token' && typeof event.text === 'string') onToken(event.text)
+    else if (event.type === 'done') { const { type: _type, ...reply } = event; final = reply }
+    else if (event.type === 'error') throw new Error(providerNeutralText(typeof event.message === 'string' ? event.message : 'Local model stopped before finishing. No reply was accepted.'))
+  })
+  if (!final) throw new Error('Local reply ended before it was complete. No reply was accepted.')
+  return parseChatResponse(final)
+}
+
 export default function LiveSimulator({ geminiConfigured, renderAnalysis, initialMode = 'live', autoplay }: { initialMode?: Mode; geminiConfigured: boolean; renderAnalysis: (analysis: Analysis, turns: Turn[]) => ReactNode; autoplay?: string }) {
   const [mode] = useState<Mode>(initialMode)
   const [scenario, setScenario] = useState<Scenario>('neutral')
@@ -41,6 +57,8 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
   const [stage, setStage] = useState<'idle' | 'generating' | 'analyzing'>('idle')
+  // Text of the reply being streamed; shown live but not part of turns until the stream completes.
+  const [partial, setPartial] = useState('')
   const [stopped, setStopped] = useState(false)
   const [error, setError] = useState('')
   const [detectorError, setDetectorError] = useState('')
@@ -82,13 +100,13 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
   useEffect(() => {
     const container = messagesEnd.current?.parentElement
     if (container) container.scrollTop = container.scrollHeight
-  }, [turns, stage, revealed])
+  }, [turns, stage, revealed, partial])
 
   // Presentation mode: start replaying a saved example as soon as recordings arrive.
   useEffect(() => { if (autoplay && recordings.some(r => r.id === autoplay)) showRecording(autoplay) }, [autoplay, recordings]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function cancel() {
-    generation.current++; controller.current?.abort(); controller.current = null; locked.current = false; setStage('idle')
+    generation.current++; controller.current?.abort(); controller.current = null; locked.current = false; setStage('idle'); setPartial('')
   }
   function reset() {
     cancel(); setTurns([]); setAnalysis(null); setMetadata([]); setStopped(false); setError(''); setDetectorError(''); setDraft(''); setConsent(false); setRecording(null); setRevealed(null); setFocused(null)
@@ -111,9 +129,11 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
     setTurns(submitted); setDraft(''); setStage('generating'); setError(''); setDetectorError('')
     let accepted = false
     try {
-      const reply = parseChatResponse(await api<unknown>('/api/simulator/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ turns: submitted, scenario, intensity }), signal: abort.signal }))
+      const reply = await streamChat({ turns: submitted, scenario, intensity }, abort.signal, piece => {
+        if (version === generation.current) setPartial(p => p + piece)
+      })
       if (version !== generation.current) return
+      setPartial('')
       if (reply.stopped) { setStopped(true); return }
       accepted = true
       const updated: Turn[] = [...submitted, { speaker: 'assistant', text: reply.text }]
@@ -127,6 +147,7 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
       } catch (e) { if (version === generation.current) setDetectorError(`Analysis could not be completed: ${(e as Error).message}. Chat remains available.`) }
     } catch (e) {
       if (version === generation.current && (e as Error).name !== 'AbortError') {
+        setPartial('')
         setError((e as Error).message)
         if (!accepted) { setTurns(previous); setDraft(text) }
       }
@@ -202,7 +223,14 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
               </div>
             </article>
           })}
-          {(stage === 'generating' || (replaying && revealed !== null && recording?.turns[revealed]?.speaker === 'assistant')) && <div className="message-row assistant typing" role="status" aria-label="Assistant is typing"><div className="avatar"><Bot size={16} /></div><div className="typing-bubble"><i /><i /><i /></div>{stage === 'generating' && <small>Local model is generating… first load may take longer.</small>}</div>}
+          {stage === 'generating' && partial && <article className="message-row assistant streaming" aria-busy="true" aria-label="Assistant reply in progress">
+            <div className="avatar"><Bot size={16} /></div>
+            <div className="message-content">
+              <div className="message-label"><strong>Nova · fictional Lumen assistant</strong><span>TURN {turns.length + 1}</span><span className="subtle-tag">STREAMING</span></div>
+              <div className="message-text">{partial}<span className="stream-caret" aria-hidden="true" /></div>
+            </div>
+          </article>}
+          {((stage === 'generating' && !partial) || (replaying && revealed !== null && recording?.turns[revealed]?.speaker === 'assistant')) && <div className="message-row assistant typing" role="status" aria-label="Assistant is typing"><div className="avatar"><Bot size={16} /></div><div className="typing-bubble"><i /><i /><i /></div>{stage === 'generating' && <small>Local model is generating… first load may take longer.</small>}</div>}
           {stopped && <div role="status" className="notice">Simulation ended. No further roleplay will be generated. Reset to begin a new voluntary scenario.</div>}
           <div ref={messagesEnd} />
         </div>
