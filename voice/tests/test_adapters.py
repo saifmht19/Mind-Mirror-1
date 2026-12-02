@@ -122,3 +122,39 @@ def test_backend_provider_prompt_uses_shared_builder():
     rows = [{'speaker': 'assistant', 'text': 'Hello.'}]
     assert GeminiProvider(Settings()).build_prompt(rows) == build_contents(rows)
     assert GeminiProvider(Settings(), notes='weak cue').build_prompt(rows) == build_contents(rows, notes='weak cue')
+
+
+def _delivery(profile='urgent', rate=3.6, loud=0.09):
+    from voice.contracts import AssistantVoiceAnalysis, VoiceFeatures, VOICE_FEATURE_NAMES
+    def feats(**kw):
+        return VoiceFeatures(role='ai', audio_path='', duration_s=2.0, features={n: kw.get(n) for n in VOICE_FEATURE_NAMES},
+                             extractor='test', version='0')
+    return AssistantVoiceAnalysis(status='done', profile=profile,
+                                  baseline_features=feats(speech_rate_wps=3.0, rms_mean=0.07),
+                                  delivered_features=feats(speech_rate_wps=rate, rms_mean=loud))
+
+
+def test_delivery_detector_sends_measured_delivery_as_notes_and_keeps_user_voice_meaning():
+    history, target = turns()
+    received = []
+    class Capture(Provider):
+        def __init__(self, settings, *, notes=None):
+            received.append(notes)
+    d = adapters.GeminiDeliveryDetector(settings=Settings(min_interval=0, retry_delay=0), provider_factory=Capture)
+    score = d.analyze(history, target, None, delivery=_delivery())
+    assert score.detector == 'context_delivery' and score.used_voice is True
+    assert 'speaking pace up 20%' in received[0] and 'loudness up 29%' in received[0]
+    assert 'AI delivery cues' in score.explanation
+
+
+def test_delivery_detector_without_cues_matches_context_prompt():
+    history, target = turns()
+    received = []
+    class Capture(Provider):
+        def __init__(self, settings, *, notes=None):
+            received.append(notes)
+    d = adapters.GeminiDeliveryDetector(settings=Settings(min_interval=0, retry_delay=0), provider_factory=Capture)
+    for delivery in (None, _delivery('neutral'), _delivery(rate=3.05, loud=0.071)):
+        score = d.analyze(history, target, None, delivery=delivery)
+        assert score.used_voice is False
+    assert received == [None, None, None]

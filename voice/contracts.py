@@ -16,7 +16,7 @@ from typing import Any, Iterator, Literal, Optional, Protocol, Sequence, runtime
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CONTRACT_VERSION = "1.2.0"
+CONTRACT_VERSION = "1.3.0"
 
 # ---- audio format rules (see docs/01) -------------------------------------------------
 USER_SAMPLE_RATE = 16_000   # canonical user audio: WAV, PCM 16-bit, mono, 16 kHz
@@ -40,7 +40,8 @@ VOICE_FEATURE_NAMES: tuple[str, ...] = (
 )
 
 VoiceRole = Literal["user", "ai", "dataset_speaker"]
-DetectorName = Literal["text", "context", "context_voice"]
+DetectorName = Literal["text", "context", "context_voice", "context_delivery"]
+# 1.3.0: "context_delivery" = context detector plus measured delivery of the assistant's own synthesized voice.
 
 
 class _Frozen(BaseModel):
@@ -127,6 +128,8 @@ class AssistantVoiceAnalysis(_Frozen):
     baseline_speed: float = Field(default=1.0, gt=0)
     delivered_speed: float = Field(default=1.0, gt=0)
     error: Optional[str] = None
+    # 1.3.0: scripted delivery profile of the delivered clip (voice/output/delivery.py), None for speed-only comparisons
+    profile: Optional[str] = None
 
 
 class TurnScore(_Frozen):
@@ -225,6 +228,11 @@ class Detector(Protocol):
       voice   = VoiceFeatures of that triggering user turn (same object as history[-1].voice) or None.
     Must not mutate its inputs. With voice=None every detector must behave exactly like the
     existing text+context system.
+
+    1.3.0: the "context_delivery" detector additionally accepts keyword-only
+    `delivery: Optional[AssistantVoiceAnalysis]` (the assistant's measured delivery vs a neutral
+    reading of the same words). The pipeline passes it only to that detector; `voice` keeps its
+    meaning (the triggering USER turn). Other detectors are unchanged.
     """
     name: DetectorName
 

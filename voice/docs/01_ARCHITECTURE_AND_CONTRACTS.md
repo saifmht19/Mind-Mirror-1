@@ -100,7 +100,7 @@ Components are always obtained from `voice/registry.py` - never import an implem
 - **IP-4** `adapters` must map the existing detector output (tactics, pressure, refusals, evidence spans) and the existing running-risk scorer into `TurnScore`, keeping the native output in `raw`. The detector judges a whole conversation: send `history + [turn]`, keep the result for `turn`.
 
 ## 10. Versioning
-`CONTRACT_VERSION` (currently 1.1.0). `/api/voice/health` reports it. Any contract change bumps it and updates stubs, tests, docs in one PR (see doc 06).
+`CONTRACT_VERSION` (currently 1.3.0). `/api/voice/health` reports it. Any contract change bumps it and updates stubs, tests, docs in one PR (see doc 06).
 
 ## 11. Privacy rules (apply to every module)
 The project states that no conversation history is stored on the server and that conversations reach the detection service only when analysed.
@@ -111,3 +111,16 @@ The project states that no conversation history is stored on the server and that
 
 ## Contract 1.2.0 extension: optional assistant delivery experiment
 The default detector pipeline above continues to use user reaction cues. On demand, TurnResult.assistant_voice carries AssistantVoiceAnalysis with paired baseline/delivered TTSResult and VoiceFeatures (role ai), speeds, status and error. These measurements do not alter Detector.analyze or its risk score. See orchestrator/MODULE_README.md for routes and lifecycle.
+
+## Contract 1.3.0: AI delivery detector (`context_delivery`)
+Approved by the integrator on 2026-12-02. Adds `"context_delivery"` to `DetectorName` and `profile` to
+`AssistantVoiceAnalysis`. The `Detector` Protocol signature is unchanged; only `context_delivery`
+(`voice.adapters.GeminiDeliveryDetector`) accepts keyword-only `delivery: AssistantVoiceAnalysis`, and the pipeline
+passes it only to that detector. `voice` keeps its meaning (the triggering user turn); `voice/fusion` is unaffected.
+
+With `MINDMIRROR_DETECTOR=context_delivery` the pipeline speaks each reply with the scenario's scripted profile
+(`voice/orchestrator/pipeline.py: SCENARIO_DELIVERY`, profiles in `voice/output/delivery.py`), measures it against a
+neutral reading of the same words (role `ai`), returns both clips in `TurnResult.assistant_voice`, and only then runs
+the detector, so detection waits for TTS plus one extra synthesis. Measured changes above threshold reach Gemini as a
+weak-evidence note; neutral profiles send no note (prompt byte-identical to `context`). Profiles are design choices
+for a scripted demonstration, not learned indicators.

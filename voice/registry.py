@@ -22,6 +22,7 @@ _DETECTOR_REAL = {
     "text":          "voice.adapters:build_text_detector",
     "context":       "voice.adapters:build_context_detector",
     "context_voice": "voice.fusion:build",
+    "context_delivery": "voice.adapters:build_delivery_detector",
 }
 
 
