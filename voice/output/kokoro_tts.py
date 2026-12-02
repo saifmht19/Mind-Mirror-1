@@ -26,6 +26,12 @@ class KokoroSynthesizer:
             raise SynthesisError('unsupported English voice')
         return selected
 
+    def warm_up(self) -> None:
+        """Load the Kokoro pipeline and default voice and synthesize one word (cold start measured 41-75 s)."""
+        selected = self._validate(None, 1.0)
+        with self._lock:
+            self._audio('Hello.', selected, 1.0)
+
     def _load(self):
         if self._pipeline is None:
             factory = self._factory

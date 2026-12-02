@@ -6,12 +6,13 @@ import os
 from pathlib import Path
 import shutil
 import time
+import wave
 from uuid import uuid4
 
 from voice import config
-from voice.contracts import AssistantVoiceAnalysis, Segment, Turn, TurnResult
+from voice.contracts import AssistantVoiceAnalysis, Segment, TTSResult, Turn, TurnResult
 from .components import Components
-from .store import Store, PipelineError
+from .store import Store, PipelineError, SpeechJob
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,36 @@ def measure_delivery(synth, extractor, text, delivered, neutral_path, profile) -
     return AssistantVoiceAnalysis(status='done', profile=profile, baseline_audio=neutral, delivered_audio=delivered,
                                   baseline_features=measured[0], delivered_features=measured[1],
                                   baseline_speed=1.0, delivered_speed=PROFILES[profile].speed)
+
+
+def pcm_frames(path: str) -> bytes:
+    """Raw 16-bit mono frames of a contract-format WAV (24 kHz mono PCM16)."""
+    with wave.open(path, 'rb') as w:
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, config.TTS_SAMPLE_RATE):
+            raise ValueError('reply audio chunk is not 24 kHz mono 16-bit')
+        return w.readframes(w.getnframes())
+
+
+def gap_frames() -> bytes:
+    return b'\x00\x00' * round(config.TTS_SENTENCE_GAP_S * config.TTS_SAMPLE_RATE)
+
+
+def join_chunks(chunks, out_path: str) -> TTSResult:
+    """Concatenate per-sentence chunks with the standard sentence gap, as synthesize() would."""
+    parts = []
+    for i, chunk in enumerate(chunks):
+        if i:
+            parts.append(gap_frames())
+        parts.append(pcm_frames(chunk.audio_path))
+    data = b''.join(parts)
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(out_path, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(config.TTS_SAMPLE_RATE)
+        w.writeframes(data)
+    return TTSResult(audio_path=out_path, duration_s=len(data) / 2 / config.TTS_SAMPLE_RATE,
+                     text=' '.join(c.text for c in chunks), voice=chunks[0].voice, engine=chunks[0].engine)
 
 
 class Pipeline:
@@ -76,6 +107,58 @@ class Pipeline:
             task.add_done_callback(finished)
             raise
 
+    @staticmethod
+    def _timeout(name):
+        # ASR/TTS load their models lazily on the first call unless warmed up; Kokoro's cold
+        # start was measured at 41-75 s, so 60 s dropped the first reply audio.
+        defaults = {'normalize': 60, 'asr': 180, 'generate': 120, 'features': 60, 'tts': 180, 'delivery': 180, 'detect': 90}
+        return float(os.getenv(f'VOICE_{name.upper()}_TIMEOUT_S', str(defaults[name])))
+
+    def _streaming(self):
+        return os.getenv('VOICE_TTS_STREAM', '1') != '0' and callable(getattr(self.components.synthesizer, 'synthesize_stream', None))
+
+    def _produce(self, loop, session, job, reply, chunk_dir, profile=None):
+        """Worker thread: hand each synthesized sentence to the event loop as soon as it exists.
+
+        With a delivery profile (context_delivery), each sentence is rendered with that profile, so playback
+        still starts after the first sentence.
+        """
+        stream = (self._delivered_sentences(reply, chunk_dir, profile) if profile not in (None, 'neutral')
+                  else self.components.synthesizer.synthesize_stream(reply, chunk_dir))
+        try:
+            for chunk in stream:
+                if job.cancelled or not session.alive:
+                    return
+                loop.call_soon_threadsafe(job.add, chunk)
+        finally:
+            close = getattr(stream, 'close', None)
+            if callable(close):
+                close()
+
+    def _delivered_sentences(self, reply, chunk_dir, profile):
+        from voice.output.delivery import render
+        from voice.output.text_clean import split_sentences
+        for i, sentence in enumerate(split_sentences(reply)):
+            yield render(self.components.synthesizer, sentence, str(Path(chunk_dir) / f'chunk_{i:04d}.wav'), profile)
+
+    async def _speak(self, sid, session, job, reply, tts_path, profile=None):
+        """Synthesize the reply sentence by sentence, then join the chunks into the turn's single WAV."""
+        result = None
+        try:
+            chunk_dir = str(config.tts_chunk_dir(sid, job.index))
+            await self._call(sid, session, self._produce, asyncio.get_running_loop(), session, job, reply, chunk_dir,
+                             profile, timeout=self._timeout('tts'))
+            if job.chunks and not job.cancelled and session.alive:
+                result = await self._call(sid, session, join_chunks, list(job.chunks), str(tts_path), timeout=60,
+                                          cleanup=lambda: tts_path.unlink(missing_ok=True))
+        except Exception:
+            logger.exception('Streamed reply synthesis failed')
+            result = None
+        finally:
+            job.finish(result)
+            if session.speech.get(job.index) is job:
+                self.store.set_tts(sid, job.index, result)
+
     async def run_turn(self, session_id: str, upload: bytes | None = None, mime: str = '', *, text: str | None = None,
                        scenario: str = 'neutral', intensity: str = 'subtle') -> TurnResult:
         scenario_generator = getattr(self.components.generator, 'generate_with_scenario', None)
@@ -98,13 +181,9 @@ class Pipeline:
                     wav.unlink(missing_ok=True)
             async def stage(name, func, *args, cpu=True, cleanup=None, **kwargs):
                 t0 = time.perf_counter()
-                # ASR/TTS load their models lazily on the first call; Kokoro's cold
-                # start was measured at 41-72 s, so 60 s dropped the first reply audio.
-                defaults = {'normalize': 60, 'asr': 180, 'generate': 120, 'features': 60, 'tts': 180, 'delivery': 180, 'detect': 90}
                 try:
                     return await self._call(session_id, session, func, *args,
-                        timeout=float(os.getenv(f'VOICE_{name.upper()}_TIMEOUT_S', str(defaults[name]))),
-                        cpu=cpu, cleanup=cleanup, **kwargs)
+                        timeout=self._timeout(name), cpu=cpu, cleanup=cleanup, **kwargs)
                 finally:
                     timings[name] = (time.perf_counter() - t0) * 1000
             try:
@@ -168,27 +247,58 @@ class Pipeline:
                     return score
                 if not delivering:
                     det_task = self._track(asyncio.create_task(detect()))
-                try:
-                    if delivering:
-                        tts = await stage('tts', render_delivery, self.components.synthesizer, reply, str(tts_path), profile,
-                                          cleanup=lambda: tts_path.unlink(missing_ok=True))
-                    else:
-                        tts = await stage('tts', self.components.synthesizer.synthesize, reply, str(tts_path),
-                                          cleanup=lambda: tts_path.unlink(missing_ok=True))
-                except Exception:
-                    tts = None
-                    warnings.append('tts_failed')
+                tts, job = None, None
+                if self._streaming():
+                    # Return as soon as the first sentence is audible; the rest keeps synthesizing and is served
+                    # progressively from the same tts_url (router.serve_audio). timings_ms['tts'] = first audio.
+                    job = SpeechJob(idx + 1)
+                    session.speech[job.index] = job
+                    self._track(asyncio.create_task(self._speak(session_id, session, job, reply, tts_path,
+                                                                profile if delivering else None)))
+                    t0 = time.perf_counter()
+                    try:
+                        await asyncio.wait_for(job.wait(0), self._timeout('tts'))
+                    except asyncio.TimeoutError:
+                        job.cancelled = True
+                    timings['tts'] = (time.perf_counter() - t0) * 1000
+                    if job.finished and job.result is not None:
+                        tts = job.result
+                    elif job.cancelled or not job.chunks:
+                        job.cancelled = True
+                        session.speech.pop(job.index, None)
+                        warnings.append('tts_failed')
+                else:
+                    try:
+                        if delivering:
+                            tts = await stage('tts', render_delivery, self.components.synthesizer, reply, str(tts_path),
+                                              profile, cleanup=lambda: tts_path.unlink(missing_ok=True))
+                        else:
+                            tts = await stage('tts', self.components.synthesizer.synthesize, reply, str(tts_path),
+                                              cleanup=lambda: tts_path.unlink(missing_ok=True))
+                    except Exception:
+                        tts = None
+                        warnings.append('tts_failed')
                 if delivering:
+                    # context_delivery: wait for the whole delivered reply (streamed or not), measure it against a
+                    # neutral reading, then detect. Usually finishes after the turn returns (detection 'pending').
                     neutral_path = config.session_dir(session_id) / f'turn{idx + 1:04d}_neutral.wav'
-                    if tts is not None:
-                        try:
-                            analysis = await stage('delivery', measure_delivery, self.components.synthesizer,
-                                                   self.components.extractor, reply, tts, str(neutral_path), profile,
-                                                   cleanup=lambda: neutral_path.unlink(missing_ok=True))
-                        except Exception:
-                            logger.exception('AI delivery measurement failed')
-                            warnings.append('delivery_failed')
-                    det_task = self._track(asyncio.create_task(detect()))
+                    speech_job = job if tts is None and job is not None and not job.cancelled else None
+                    async def deliver_then_detect():
+                        nonlocal analysis
+                        delivered = tts
+                        if delivered is None and speech_job is not None:
+                            await speech_job.done()
+                            delivered = speech_job.result
+                        if delivered is not None:
+                            try:
+                                analysis = await stage('delivery', measure_delivery, self.components.synthesizer,
+                                                       self.components.extractor, reply, delivered, str(neutral_path),
+                                                       profile, cleanup=lambda: neutral_path.unlink(missing_ok=True))
+                                self.store.set_assistant_voice(session_id, idx + 1, analysis)
+                            except Exception:
+                                logger.exception('AI delivery measurement failed')
+                        return await detect()
+                    det_task = self._track(asyncio.create_task(deliver_then_detect()))
                 try:
                     score = await asyncio.wait_for(asyncio.shield(det_task), config.DETECT_WAIT_MS / 1000)
                     detection = 'done' if score is not None else 'failed'
@@ -202,6 +312,8 @@ class Pipeline:
                 result = TurnResult(session_id=session_id, user_turn=user, assistant_turn=assistant, tts=tts,
                                     assistant_voice=analysis, detection=detection, timings_ms=dict(timings), warnings=warnings, impl=impl)
                 self.store.append(session_id, result)
+                if job is not None and job.finished and session.speech.get(job.index) is job:
+                    self.store.set_tts(session_id, job.index, job.result)  # finished before the append
                 if detection == 'pending':
                     def completed(task):
                         self.store.set_score(session_id, idx + 1, None if task.cancelled() else task.result(), timings['detect'])
