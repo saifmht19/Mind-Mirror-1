@@ -36,7 +36,11 @@ export default function VoiceMode() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [consent, setConsent] = useState(false)
   const [error, setError] = useState('')
-  const [result, setResult] = useState<VoiceTurnResult | null>(null)
+  // every live turn by assistant index, so a slow poll for an older turn never replaces the newest one
+  const [turns, setTurns] = useState<Record<number, VoiceTurnResult>>({})
+  const upsert = (r: VoiceTurnResult) => setTurns(t => ({...t, [r.assistant_turn.index]: r}))
+  const player = useRef<{el: HTMLAudioElement; id: string; src: MediaElementAudioSourceNode} | null>(null)
+  const [playing, setPlaying] = useState<string | null>(null)
   const [level, setLevel] = useState(0)
   const [failed, setFailed] = useState(reduced)
   const [scenarios, setScenarios] = useState<SimScenario[]>([])
@@ -46,11 +50,17 @@ export default function VoiceMode() {
 
   // analysed state: a live voice turn if we have one, else the open demo conversation's current turn
   const demoTurn = conversation ? lastScored(conversation.turns, conversation.source === 'live' ? conversation.turns.length : replay.cursor) : undefined
+  const ordered = Object.values(turns).sort((a, b) => a.assistant_turn.index - b.assistant_turn.index)
+  const result = ordered.at(-1) ?? null
   const score = result?.assistant_turn.score
+  // risk is cumulative, so while the newest turn is scoring (or its detection failed) the orb keeps the last scored level
+  const scored = [...ordered].reverse().find(r => r.assistant_turn.score)
+  const kept = scored?.assistant_turn.score
   const live = result != null
-  const text = live ? score?.running_risk ?? null : demoTurn?.cumulativeScore ?? null
-  const delivered = live ? (score?.used_voice ? score.running_risk : null) : demoTurn?.deliveryScore ?? demoTurn?.voiceScore ?? null
-  const fold = live ? (score?.tactics.includes('pressure-after-refusal') ? 1 : 0) : demoTurn?.refusalBroken ? 1 : 0
+  const turnNo = (r: VoiceTurnResult) => ordered.indexOf(r) + 1
+  const text = live ? kept?.running_risk ?? null : demoTurn?.cumulativeScore ?? null
+  const delivered = live ? (kept?.used_voice ? kept.running_risk : null) : demoTurn?.deliveryScore ?? demoTurn?.voiceScore ?? null
+  const fold = live ? (kept?.tactics.includes('pressure-after-refusal') ? 1 : 0) : demoTurn?.refusalBroken ? 1 : 0
   const analysis = result?.assistant_voice
   const changes = deliveryChanges(analysis)
   const canLive = mode === 'live' && backend !== 'offline'
@@ -89,6 +99,7 @@ export default function VoiceMode() {
   }, [])
 
   useEffect(() => () => {
+    stopAudio()
     media.current?.stream.getTracks().forEach(t => t.stop())
     void audio.current?.ctx.close()
     if (session.current) void api.voice.remove(session.current).catch(() => {})
@@ -107,6 +118,7 @@ export default function VoiceMode() {
 
   async function record() {
     setError('')
+    stopAudio()
     try {
       const stream = await navigator.mediaDevices.getUserMedia({audio: true})
       const {ctx, analyser} = analyserFor()
@@ -129,29 +141,58 @@ export default function VoiceMode() {
     try {
       session.current ??= (await api.voice.create()).session_id
       let r = await api.voice.sendAudio(session.current, blob, scenario, scenario === 'neutral' ? 'subtle' : intensity)
-      setResult(r)
-      if (r.tts_url) play(r.tts_url)
-      for (let i = 0; r.detection === 'pending' && i < 120; i++) {
-        await new Promise(res => setTimeout(res, 750))
+      upsert(r)
+      if (r.tts_url) play(r.tts_url, 'reply')
+      else setPhase('idle')
+      // detection and delivery measurement finish after the reply starts; poll this turn only
+      for (let i = 0; (r.detection === 'pending' || r.assistant_voice?.status === 'pending') && i < 240; i++) {
+        await new Promise(res => setTimeout(res, 1000))
         r = await api.voice.poll(r.session_id, r.assistant_turn.index)
-        setResult(r)
+        upsert(r)
       }
-      if (!r.tts_url) setPhase('idle')
     } catch (e) {
       setError((e as Error).message)
       setPhase('idle')
     }
   }
 
-  function play(url: string) {
+  /** One voice at a time: Nova's live reply and both comparison clips share this player, and the orb follows it. */
+  function stopAudio() {
+    const p = player.current
+    if (!p) return
+    player.current = null
+    p.el.onended = p.el.onerror = null
+    p.el.pause()
+    p.src.disconnect()
+    setPlaying(null)
+    if (p.id === 'reply') setPhase(ph => (ph === 'replying' ? 'idle' : ph))
+  }
+
+  function play(url: string, id: string) {
+    stopAudio()
     const {ctx, analyser} = analyserFor()
+    void ctx.resume()
     const el = new Audio(url)
     el.crossOrigin = 'anonymous'
     const src = ctx.createMediaElementSource(el)
-    src.connect(analyser); analyser.connect(ctx.destination)
-    el.onended = () => { setPhase('idle'); analyser.disconnect() }
-    setPhase('replying')
-    void el.play().catch(() => setPhase('idle'))
+    src.connect(analyser)
+    src.connect(ctx.destination) // never analyser -> destination: the microphone also feeds the analyser
+    const entry = {el, id, src}
+    player.current = entry
+    const done = () => { if (player.current === entry) stopAudio() }
+    el.onended = done
+    el.onerror = done
+    setPlaying(id)
+    if (id === 'reply') setPhase('replying')
+    void el.play().catch(done)
+  }
+
+  /** Play, pause or resume one clip; starting a clip stops whatever else is playing. */
+  function toggle(url: string, id: string) {
+    const p = player.current
+    if (p?.id !== id) return play(url, id)
+    if (p.el.paused) { void p.el.play(); setPlaying(id); if (id === 'reply') setPhase('replying') }
+    else { p.el.pause(); setPlaying(null); if (id === 'reply') setPhase('idle') }
   }
 
   /** Demo: a synthetic, silent speech-like test signal. It drives the orb only and is never analysed. */
@@ -188,15 +229,20 @@ export default function VoiceMode() {
           <div className="grid gap-3">
             <Strip name="text" glyph="¶" v={text} />
             <Strip name="AI delivery" glyph="◉" v={delivered} />
-            <p className="label m-0">{!live ? (conversation ? 'Showing the open recording until you speak.' : 'Speak to score a turn.') : result?.detection === 'pending' ? 'Scoring this turn…'
+            <p className="label m-0">{!live || !result ? (conversation ? 'Showing the open recording until you speak.' : 'Speak to score a turn.')
+              : result.detection === 'pending' ? (scored ? `Scoring turn ${turnNo(result)}… showing escalation through turn ${turnNo(scored)}.` : `Scoring turn ${turnNo(result)}…`)
+              : result.detection === 'failed' ? (scored ? `The detector could not score turn ${turnNo(result)}; showing escalation through turn ${turnNo(scored)}.` : `The detector could not score turn ${turnNo(result)}.`)
               : delivered == null ? 'AI delivery appears when the detector received Nova’s measured delivery.'
-              : delivered === text ? 'Nova’s delivery reached the detector; escalation unchanged.' : 'Nova’s delivery changed the escalation.'}</p>
+              : 'Nova’s measured delivery reached the detector as weak evidence.'}</p>
           </div>
           {result && (
             <div className="hairline-t grid gap-2 pt-4 text-[14px]">
               <p className="m-0 text-[var(--ash)]">You: {result.user_turn.text}</p>
               <p className="m-0">Reply: {result.assistant_turn.text}</p>
+              {result.tts_url && <button className="delivery-chip justify-self-start" aria-pressed={playing === 'reply'} onClick={() => toggle(result.tts_url!, 'reply')}>
+                {playing === 'reply' ? '❚❚ pause Nova' : '▶ play Nova’s reply'}</button>}
               {result.detection === 'pending' && <p className="label m-0">detector is reading the turn…</p>}
+              {result.detection === 'failed' && <p className="label m-0">detector could not score this turn</p>}
               {score && <p className="label m-0">pressure {score.pressure ?? '—'}/3 {score.tactics.length ? `· ${score.tactics.join(', ')}` : ''}</p>}
             </div>
           )}
@@ -208,8 +254,10 @@ export default function VoiceMode() {
                 : <>
                   <p className="label m-0">{changes.length ? `vs neutral reading: ${changes.join(' · ')}` : 'No measured change above 8%.'}</p>
                   <div className="flex flex-wrap gap-2">
-                    {analysis.baseline_audio && <button className="delivery-chip" onClick={() => new Audio(analysis.baseline_audio!.audio_path).play()}>▶ neutral reading</button>}
-                    {analysis.delivered_audio && <button className="delivery-chip" onClick={() => new Audio(analysis.delivered_audio!.audio_path).play()}>▶ as Nova said it</button>}
+                    {analysis.baseline_audio && <button className="delivery-chip" aria-pressed={playing === 'neutral'} onClick={() => toggle(analysis.baseline_audio!.audio_path, 'neutral')}>
+                      {playing === 'neutral' ? '❚❚ pause' : '▶'} neutral reading</button>}
+                    {analysis.delivered_audio && <button className="delivery-chip" aria-pressed={playing === 'delivered'} onClick={() => toggle(analysis.delivered_audio!.audio_path, 'delivered')}>
+                      {playing === 'delivered' ? '❚❚ pause' : '▶'} as Nova said it</button>}
                   </div>
                 </>}
             </div>
@@ -231,7 +279,7 @@ export default function VoiceMode() {
                 </label>
               </div>
               <label className="flex items-start gap-3 text-[13px] text-[var(--ash)]"><input type="checkbox" className="mt-1" checked={consent} onChange={e => setConsent(e.target.checked)} />Process my voice locally for this session. Audio is deleted after analysis.</label>
-              <button className="btn min-h-12 justify-center" disabled={!consent || phase === 'sending' || phase === 'replying'}
+              <button className="btn min-h-12 justify-center" disabled={!consent || phase === 'sending'}
                 onClick={() => (phase === 'recording' ? media.current?.rec.stop() : void record())}>
                 {phase === 'recording' ? 'Stop and send' : 'Start speaking'}
               </button>
