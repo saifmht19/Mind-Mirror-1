@@ -61,6 +61,15 @@ def create_router(components=None) -> APIRouter:
                     logger.info('Voice %s warmed up in %.1f s', name, time.perf_counter() - started)
                 except Exception:
                     logger.exception('Voice %s warm-up failed; it will load on first use', name)
+        if getattr(pipeline.components.detector, 'name', '') == 'context_delivery':
+            # Pitch shifting and pause detection compile on first use (5-18 s measured); do it before any turn.
+            try:
+                from voice.output.delivery import warm_up as warm_delivery
+                started = time.perf_counter()
+                warm_delivery()
+                logger.info('AI delivery processing warmed up in %.1f s', time.perf_counter() - started)
+            except Exception:
+                logger.exception('AI delivery warm-up failed; it will compile on first use')
 
     @asynccontextmanager
     async def lifespan(app):

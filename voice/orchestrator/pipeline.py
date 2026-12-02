@@ -69,6 +69,26 @@ def join_chunks(chunks, out_path: str) -> TTSResult:
                      text=' '.join(c.text for c in chunks), voice=chunks[0].voice, engine=chunks[0].engine)
 
 
+async def buffer_ahead(job, reply: str, started: float, margin: float = 0.9) -> None:
+    """Hold the reply back until it can play to the end without running dry.
+
+    Synthesis on a slow CPU can be slower than playback; streaming the first sentence immediately then makes the
+    browser stop after every sentence. From the chunks so far this estimates the synthesis rate (seconds of work per
+    second of audio) and the remaining audio, and returns once the buffered audio covers the remaining work.
+    With a rate below 1 it returns at the first sentence, as before.
+    """
+    while not job.finished and job.chunks:
+        audio = sum(c.duration_s for c in job.chunks)
+        rate = (time.perf_counter() - started) / max(audio, 1e-6)
+        if rate <= 1.0:
+            return
+        done_chars = sum(len(c.text) for c in job.chunks)
+        remaining_audio = max(0.0, audio * len(reply) / max(done_chars, 1) - audio)
+        if rate * remaining_audio <= audio * margin:
+            return
+        await job.wait(len(job.chunks))
+
+
 class Pipeline:
     def __init__(self, components: Components | None = None):
         self.components = components or Components.configured()
@@ -258,6 +278,7 @@ class Pipeline:
                     t0 = time.perf_counter()
                     try:
                         await asyncio.wait_for(job.wait(0), self._timeout('tts'))
+                        await asyncio.wait_for(buffer_ahead(job, reply, t0), self._timeout('tts'))
                     except asyncio.TimeoutError:
                         job.cancelled = True
                     timings['tts'] = (time.perf_counter() - t0) * 1000

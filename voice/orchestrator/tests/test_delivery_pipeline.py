@@ -50,3 +50,30 @@ def test_neutral_scenario_passes_neutral_delivery_without_measurement(tmp_path, 
         body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
         assert body['assistant_voice']['profile'] == 'neutral' and body['assistant_voice']['baseline_features'] is None
         assert det.seen[0].profile == 'neutral'
+
+
+def test_slow_synthesis_buffers_ahead_instead_of_stalling_after_each_sentence(tmp_path, monkeypatch):
+    """Synthesis 3x slower than playback: the turn must not return after the first of four sentences."""
+    import time as _time
+    from voice.contracts import TTSResult
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+
+    class SlowStream(StubSynthesizer):
+        def synthesize_stream(self, text, out_dir, *, voice=None, speed=1.0):
+            from pathlib import Path
+            for i, sentence in enumerate(['One two.', 'Three four.', 'Five six.', 'Seven eight.']):
+                _time.sleep(0.3)
+                path = str(Path(out_dir) / f'chunk_{i:04d}.wav')
+                res = super().synthesize(sentence, path)
+                yield res.model_copy(update={'duration_s': 0.1})
+
+    class FourSentences(ScenarioGenerator):
+        def generate(self, history):
+            return 'One two. Three four. Five six. Seven eight.'
+
+    parts = Components(StubSpeechInput(), SlowStream(), StubFeatureExtractor(), FourSentences(), StubDetector('context'))
+    with TestClient(create_app(parts)) as client:
+        sid = client.post('/api/voice/sessions').json()['session_id']
+        body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
+        # first sentence alone arrives after ~0.3 s; buffering waits for (nearly) the whole reply
+        assert body['timings_ms']['tts'] > 800, body['timings_ms']

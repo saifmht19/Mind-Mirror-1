@@ -84,6 +84,16 @@ def set_loudness(y: np.ndarray, gain_db: float) -> np.ndarray:
     return (np.sign(out) * a).astype(np.float32)
 
 
+def warm_up() -> None:
+    """Compile the post-processing path once (pitch shift and pause detection JIT-compile on first use)."""
+    import librosa
+    sr = config.TTS_SAMPLE_RATE
+    t = np.arange(sr // 2, dtype=np.float32) / sr
+    y = np.concatenate([np.sin(2 * np.pi * 220 * t), np.zeros(sr // 4, np.float32), np.sin(2 * np.pi * 220 * t)]).astype(np.float32) * 0.1
+    librosa.effects.pitch_shift(y, sr=sr, n_steps=1.0)
+    set_loudness(extend_pauses(y, sr, 0.1), 0.0)
+
+
 def render(synth: Synthesizer, text: str, out_path: str, profile: str, *, voice: Optional[str] = None) -> TTSResult:
     """Synthesize `text` with a delivery profile; writes canonical 24 kHz mono PCM16 WAV to out_path."""
     p = PROFILES.get(profile)
