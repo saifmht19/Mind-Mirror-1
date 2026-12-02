@@ -22,11 +22,19 @@ def wav_duration_s(wav_path: str | Path) -> float:
             if rate <= 0:
                 raise AudioFormatError(f"Invalid sample rate in WAV: {rate}")
             return w.getnframes() / float(rate)
-    except wave.Error as exc:
+    except (wave.Error, EOFError, OSError) as exc:
         raise AudioFormatError(f"Invalid WAV file {wav_path!r}: {exc}") from exc
 
 
 def normalize(src_path: str, out_path: str) -> str:
+    """Normalize audio, translating filesystem failures to the public contract."""
+    try:
+        return _normalize(src_path, out_path)
+    except OSError as exc:
+        raise AudioFormatError(f"Unable to normalize audio: {exc}") from exc
+
+
+def _normalize(src_path: str, out_path: str) -> str:
     """Convert any supported audio file to canonical WAV (16 kHz, mono, 16-bit PCM).
 
     Writes atomically via a temporary file in the destination directory and validates
@@ -42,7 +50,6 @@ def normalize(src_path: str, out_path: str) -> str:
     out.parent.mkdir(parents=True, exist_ok=True)
 
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.stem}_", suffix=".tmp.wav", dir=str(out.parent))
-    os.close(fd)
     tmp = Path(tmp_name)
 
     cmd = [
@@ -66,6 +73,7 @@ def normalize(src_path: str, out_path: str) -> str:
     ]
 
     try:
+        os.close(fd)
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         except FileNotFoundError as exc:
@@ -91,8 +99,7 @@ def normalize(src_path: str, out_path: str) -> str:
         logger.debug("Normalized %s -> %s (%.2fs)", src_path, out_path, duration_s)
         return out_path
     finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove normalization temporary file %s", tmp, exc_info=True)
