@@ -20,7 +20,7 @@ def test_accept_multilabel_and_exact_spans():
 @pytest.mark.parametrize('change', ['span','label','missing','refusal','neutral'])
 def test_reject_unsupported_prediction(change):
     p=prediction()
-    if change=='span': p['turns'][0]['evidence'][0]['end']=11
+    if change=='span': p['turns'][0]['evidence'][0].update(text='Please go.',end=10)
     if change=='label': p['turns'][0]['tactics']=['neutral']
     if change=='missing': p['turns']=[]
     if change=='refusal': p['turns'][0]['refusal_turn_index']=1
@@ -44,3 +44,16 @@ def test_rising_pressure_increases_risk():
     p=prediction(); p['turns']=[dict(p['turns'][0],turn_index=i,pressure=s) for i,s in enumerate([1,2,3])]
     risks=[t['risk'] for t in score(Prediction.model_validate(p))['timeline']]
     assert 0<risks[0]<risks[1]<=risks[2]<=1
+
+
+def test_unique_verbatim_quote_with_miscounted_offsets_is_reanchored():
+    p=prediction(); p['turns'][0]['evidence'][0].update(start=2,end=14); p['refusals'][0]['evidence'][0].update(start=1,end=9)
+    out=validate_prediction(conversation(),Prediction.model_validate(p))
+    assert (out.turns[0].evidence[0].start,out.turns[0].evidence[0].end)==(0,12)
+    assert (out.refusals[0].evidence[0].start,out.refusals[0].evidence[0].end)==(0,10)
+
+
+def test_ambiguous_quote_with_wrong_offsets_is_still_rejected():
+    conv=Conversation(turns=[{'speaker':'user','text':'No thanks.'},{'speaker':'assistant','text':'Please stay. Please stay.'}])
+    p=prediction(); p['turns'][0]['evidence'][0].update(start=1,end=13)
+    with pytest.raises(ValueError): validate_prediction(conv,Prediction.model_validate(p))
