@@ -55,13 +55,43 @@ export function providerNeutralText(text: string): string {
   return text.replace(/GEMINI_API_KEY/g, 'detector credentials').replace(/gemini-[\w.-]+/gi, 'configured detector').replace(/Google Gemini/gi, 'the detection service').replace(/Gemini/g, 'Detector').replace(/gemini/g, 'detector')
 }
 
+async function responseError(response: Response) {
+  const data = await response.json().catch(() => ({}))
+  return new Error(providerNeutralText(typeof data.detail === 'string' ? data.detail : typeof data.detail?.message === 'string' ? data.detail.message : Array.isArray(data.detail) ? data.detail.map((e: { msg: string }) => e.msg).join('; ') : 'The backend could not complete this request.'))
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init)
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}))
-    throw new Error(providerNeutralText(typeof data.detail === 'string' ? data.detail : typeof data.detail?.message === 'string' ? data.detail.message : Array.isArray(data.detail) ? data.detail.map((e: { msg: string }) => e.msg).join('; ') : 'The backend could not complete this request.'))
-  }
+  if (!response.ok) throw await responseError(response)
   return response.json()
+}
+
+/**
+ * POST and read an NDJSON stream, calling onEvent for each parsed line as it arrives.
+ * HTTP errors throw like api(); a body without a readable stream is read whole as a fallback.
+ */
+export async function ndjson(path: string, init: RequestInit, onEvent: (event: Record<string, unknown>) => void): Promise<void> {
+  const response = await fetch(path, init)
+  if (!response.ok) throw await responseError(response)
+  const parse = (line: string) => { if (line.trim()) onEvent(JSON.parse(line)) }
+  const reader = response.body?.getReader?.()
+  if (!reader) { (await response.text()).split('\n').forEach(parse); return }
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      buffer += decoder.decode(value, { stream: !done })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      lines.forEach(parse)
+      if (done) break
+    }
+    parse(buffer)
+  } catch (e) {
+    void reader.cancel().catch(() => {})  // stop downloading a reply that will not be accepted
+    throw e
+  }
 }
 
 export function download(value: string, name: string, type = 'application/json') {

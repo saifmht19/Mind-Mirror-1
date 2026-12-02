@@ -16,6 +16,41 @@ class PipelineError(Exception):
         self.detail = detail
 
 
+class SpeechJob:
+    """Reply audio being synthesized sentence by sentence. Event-loop owned; the worker thread adds chunks
+    through ``loop.call_soon_threadsafe``. ``result`` is the joined TTSResult once finished (None on failure)."""
+
+    def __init__(self, index: int):
+        self.index = index
+        self.chunks: list = []
+        self.finished = False
+        self.cancelled = False
+        self.result = None
+        self._changed = asyncio.Event()
+
+    def _notify(self):
+        # Waiters hold the old event; setting it wakes them and they re-check state.
+        old, self._changed = self._changed, asyncio.Event()
+        old.set()
+
+    def add(self, chunk):
+        self.chunks.append(chunk)
+        self._notify()
+
+    def finish(self, result):
+        self.result, self.finished = result, True
+        self._notify()
+
+    async def wait(self, have: int):
+        """Return once more than ``have`` chunks exist or the job finished."""
+        while len(self.chunks) <= have and not self.finished:
+            await self._changed.wait()
+
+    async def done(self):
+        while not self.finished:
+            await self._changed.wait()
+
+
 @dataclass
 class Session:
     results: list[TurnResult] = field(default_factory=list)
@@ -23,6 +58,7 @@ class Session:
     touched: float = field(default_factory=time.monotonic)
     alive: bool = True
     workers: set = field(default_factory=set)
+    speech: dict = field(default_factory=dict)  # assistant turn index -> SpeechJob
 
 
 class Store:
@@ -81,10 +117,39 @@ class Store:
                 self.persist(sid, session)
                 return
 
+    def set_tts(self, sid, index, tts):
+        """Attach the finished streamed reply audio (or record its failure). Idempotent."""
+        session = self.sessions.get(sid)
+        if session is None or not session.alive:
+            return
+        for i, result in enumerate(session.results):
+            if result.assistant_turn.index == index:
+                warnings = list(result.warnings)
+                if tts is None and 'tts_failed' not in warnings:
+                    warnings.append('tts_failed')
+                session.results[i] = result.model_copy(update={'tts': tts, 'warnings': warnings})
+                self.persist(sid, session)
+                return
+
+    def set_assistant_voice(self, sid, index, analysis, elapsed_ms=None):
+        """Attach the measured AI delivery (context_delivery) once it is ready. A no-op until the turn is stored;
+        the pipeline also includes it in the TurnResult when it is ready before the turn returns."""
+        session = self.sessions.get(sid)
+        if session is None or not session.alive:
+            return
+        for i, result in enumerate(session.results):
+            if result.assistant_turn.index == index:
+                timings = {**result.timings_ms, **({'delivery': elapsed_ms} if elapsed_ms is not None else {})}
+                session.results[i] = result.model_copy(update={'assistant_voice': analysis, 'timings_ms': timings})
+                self.persist(sid, session)
+                return
+
     def delete(self, sid):
         session = self.sessions.pop(sid, None)
         if session:
             session.alive = False
+            for job in session.speech.values():
+                job.cancelled = True
         folder = config.session_dir(sid)
         if folder.exists():
             shutil.rmtree(folder, ignore_errors=True)

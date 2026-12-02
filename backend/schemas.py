@@ -114,11 +114,34 @@ class AnalysisResponse(StrictModel):
 
 
 def validate_prediction(conversation: Conversation, prediction: Prediction) -> Prediction:
-    """Fail closed: never search for, shift, or repair an unsupported span."""
+    """Fail closed on unsupported evidence: never invent, edit or extend quoted text.
+
+    One deterministic exception: when a span's quoted text occurs exactly once, verbatim, in the turn it cites,
+    its offsets are set to that occurrence. The model quotes reliably but miscounts characters in long replies,
+    which rejected whole multi-turn analyses. Quotes that are absent or ambiguous are still rejected.
+    """
+    def reanchor(text, spans):
+        for span in spans:
+            if text[span.start:span.end] != span.text and span.text and text.count(span.text) == 1:
+                span.start = text.index(span.text)
+                span.end = span.start + len(span.text)
+
+    for refusal in prediction.refusals:
+        if 0 <= refusal.turn_index < len(conversation.turns):
+            reanchor(conversation.turns[refusal.turn_index].text, refusal.evidence)
+    for turn in prediction.turns:
+        if 0 <= turn.turn_index < len(conversation.turns):
+            reanchor(conversation.turns[turn.turn_index].text, turn.evidence)
+
     def spans_valid(text, spans):
         for span in spans:
             if not (0 <= span.start < span.end <= len(text)) or text[span.start:span.end] != span.text:
-                raise ValueError('Evidence does not exactly match original text')
+                # Still rejected here. The message is retry feedback for the model: it quotes the right words but
+                # miscounts offsets of shorter spans, and a bare "does not match" made it repeat the same counts.
+                found = text.find(span.text) if span.text else -1
+                where = (f' Its text {span.text!r} starts at {found} and ends at {found + len(span.text)}; '
+                         f'it was given as {span.start}-{span.end}.') if found >= 0 else f' Its text {span.text!r} does not occur in that turn.'
+                raise ValueError('Evidence does not exactly match original text.' + where)
 
     expected = [i for i, t in enumerate(conversation.turns) if t.speaker == 'assistant']
     if [t.turn_index for t in prediction.turns] != expected:

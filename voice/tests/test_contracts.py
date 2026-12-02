@@ -55,7 +55,7 @@ def test_registry_defaults_to_stubs_that_satisfy_protocols():
     assert isinstance(registry.get_synthesizer(), Synthesizer)
     assert isinstance(registry.get_feature_extractor(), FeatureExtractor)
     assert isinstance(registry.get_generator(), ReplyGenerator)
-    for name in ("text", "context", "context_voice"):
+    for name in ("text", "context", "context_voice", "context_delivery"):
         d = registry.get_detector(name)
         assert isinstance(d, Detector) and d.name == name
 

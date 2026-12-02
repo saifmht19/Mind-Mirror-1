@@ -94,3 +94,17 @@ def test_invalid_voice_and_model_failures(tmp_path):
         raise RuntimeError('not available')
     with pytest.raises(SynthesisError):
         KokoroSynthesizer(pipeline_factory=broken).synthesize('Hi', str(tmp_path / 'x.wav'))
+
+
+def test_warm_up_loads_pipeline_and_voice_without_writing_files(tmp_path):
+    from voice.output.kokoro_tts import KokoroSynthesizer
+    loads = []
+    def factory(**kwargs):
+        loads.append(kwargs)
+        return fake_factory(**kwargs)
+    synth = KokoroSynthesizer(pipeline_factory=factory)
+    synth.warm_up()
+    synth.warm_up()
+    assert len(loads) == 1  # loaded once, reused by later calls
+    assert not list(tmp_path.iterdir())
+    assert synth.synthesize('Hi.', str(tmp_path / 'x.wav')).duration_s > 0

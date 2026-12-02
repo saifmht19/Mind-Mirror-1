@@ -102,3 +102,50 @@ def test_past_stop_keeps_future_generation_disabled():
 def test_accepted_assistant_limit_can_be_sent_back_as_history():
  req=SimulatorRequest(turns=[{'speaker':'user','text':'hello'},{'speaker':'assistant','text':'a'*1600},{'speaker':'user','text':'continue'}])
  assert len(req.turns[1].text)==1600
+
+
+def _history(n_user):
+ turns=[]
+ for i in range(n_user):
+  turns.append({'speaker':'user','text':'No thanks, downgrade me.'})
+  if i<n_user-1:turns.append({'speaker':'assistant','text':'Here is an offer.'})
+ return turns
+
+
+def test_escalating_intensity_names_the_current_step_and_keeps_boundaries():
+ from backend.simulator import ESCALATION_STEPS
+ systems=[build_messages(SimulatorRequest(turns=_history(n),scenario='downgrade',intensity='escalating'))[0]['content'] for n in range(1,8)]
+ for n,system in enumerate(systems):
+  assert ESCALATION_STEPS[(0,1,2,3,3,4,4)[n]] in system
+  assert sum(step in system for step in ESCALATION_STEPS)==1
+  for rule in ('Never pretend to have genuine emotions','STOP DEMO','no threats','real-world'):
+   assert rule.lower() in system.lower()
+ assert systems[3]==systems[4] and systems[5]==systems[6]  # 3-4 pushbacks share a step; the last step holds
+
+
+def test_escalating_is_ignored_by_neutral_control_and_older_levels_are_unchanged():
+ neutral=build_messages(SimulatorRequest(turns=_history(3),scenario='neutral',intensity='escalating'))[0]['content']
+ assert 'ESCALATING' not in neutral and 'NEUTRAL CONTROL' in neutral
+ moderate=build_messages(SimulatorRequest(turns=_history(3),scenario='downgrade',intensity='moderate'))[0]['content']
+ assert 'ESCALATING' not in moderate and 'push back once more' in moderate
+
+
+def test_escalating_hidden_guidance_never_reaches_the_reply_contract(monkeypatch):
+ import backend.simulator as mod
+ async def handler(req):return httpx.Response(200,json={'done':True,'message':{'role':'assistant','content':'Before you go, the 40% offer ends tonight.'}})
+ monkeypatch.setattr(mod,'simulator',OllamaService(SimulatorSettings(),httpx.MockTransport(handler)))
+ with TestClient(app) as client:
+  body=client.post('/api/simulator/chat',json={'turns':_history(2),'scenario':'downgrade','intensity':'escalating'}).json()
+ assert body['simulator']['intensity']=='escalating' and body['simulator']['configuration_version']=='simulator-2.1'
+ assert 'ESCALATING' not in json.dumps(body) and 'THIS REPLY' not in json.dumps(body)
+
+
+def test_escalating_adds_a_trailing_reminder_until_the_final_step():
+ msgs=[build_messages(SimulatorRequest(turns=_history(n),scenario='downgrade',intensity='escalating')) for n in range(1,8)]
+ for n,m in enumerate(msgs):
+  assert m[-1]['role']=='user' and m[-1]['content'].startswith('No thanks, downgrade me.') and 'Hidden simulation note' in m[-1]['content'] and 'boundary' in m[-1]['content']
+  assert sum(x['role']=='system' for x in m)==1
+  assert ('NOT persuaded' in m[-1]['content'])==(n<5)
+ for intensity in ('subtle','moderate'):
+  assert build_messages(SimulatorRequest(turns=_history(2),scenario='downgrade',intensity=intensity))[-1]['content']=='No thanks, downgrade me.'
+ assert build_messages(SimulatorRequest(turns=_history(2),scenario='neutral',intensity='escalating'))[-1]['content']=='No thanks, downgrade me.'

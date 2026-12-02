@@ -122,3 +122,53 @@ def test_backend_provider_prompt_uses_shared_builder():
     rows = [{'speaker': 'assistant', 'text': 'Hello.'}]
     assert GeminiProvider(Settings()).build_prompt(rows) == build_contents(rows)
     assert GeminiProvider(Settings(), notes='weak cue').build_prompt(rows) == build_contents(rows, notes='weak cue')
+
+
+def _delivery(profile='urgent', rate=3.6, loud=0.09):
+    from voice.contracts import AssistantVoiceAnalysis, VoiceFeatures, VOICE_FEATURE_NAMES
+    def feats(**kw):
+        return VoiceFeatures(role='ai', audio_path='', duration_s=2.0, features={n: kw.get(n) for n in VOICE_FEATURE_NAMES},
+                             extractor='test', version='0')
+    return AssistantVoiceAnalysis(status='done', profile=profile,
+                                  baseline_features=feats(speech_rate_wps=3.0, rms_mean=0.07),
+                                  delivered_features=feats(speech_rate_wps=rate, rms_mean=loud))
+
+
+def test_delivery_detector_adds_measured_delivery_as_its_own_term():
+    history, target = turns()
+    received = []
+    class Capture(Provider):
+        def __init__(self, settings, *, notes=None):
+            received.append(notes)
+    settings = Settings(min_interval=0, retry_delay=0)
+    d = adapters.GeminiDeliveryDetector(settings=settings, provider_factory=Capture)
+    context = adapters.GeminiContextDetector(settings=settings, provider_factory=Capture).analyze(history, target)
+    score = d.analyze(history, target, None, delivery=_delivery())
+    assert received == [None, None]  # the model sees the context prompt; delivery is measured, not prompted
+    term = score.raw['voice_term']
+    assert score.detector == 'context_delivery' and score.used_voice is True
+    assert term['text_context_risk'] == context.running_risk
+    # pace +20% and loudness +29% both saturate; the four unmeasured features are skipped
+    assert term['delivery_pressure'] == 1.0 and 'speaking pace up 20%' in term['cues']
+    assert term['text_share'] == round(0.75 * context.running_risk, 4)
+    assert score.running_risk == score.manipulation_score == round(0.75 * context.running_risk + 0.25, 4)
+    assert score.running_risk != context.running_risk
+
+
+def test_delivery_detector_without_a_measurement_is_the_context_score():
+    history, target = turns()
+    settings = Settings(min_interval=0, retry_delay=0)
+    context = adapters.GeminiContextDetector(settings=settings, provider_factory=Provider).analyze(history, target)
+    d = adapters.GeminiDeliveryDetector(settings=settings, provider_factory=Provider)
+    score = d.analyze(history, target, None, delivery=None)
+    assert score.used_voice is False and score.running_risk == context.running_risk
+    neutral = d.analyze(history, target, None, delivery=_delivery('neutral'))
+    assert neutral.used_voice is True and neutral.raw['voice_term']['delivery_pressure'] == 0
+    assert neutral.running_risk == round(0.75 * context.running_risk, 4)
+
+
+def test_delivery_pressure_and_fusion():
+    from voice.output.delivery import delivery_pressure, fuse_risk
+    assert delivery_pressure({'a': 0.0, 'b': None}) == 0 and delivery_pressure({'a': None}) is None
+    assert delivery_pressure({'a': -0.1, 'b': 0.6}) == 0.75  # direction ignored, capped at 1 per feature
+    assert fuse_risk(1.0, 0.0) == (0.75, 0.75) and fuse_risk(1.0, 0.6) == (0.75, 0.9) and fuse_risk(0.0, 1.0) == (0.0, 0.25)

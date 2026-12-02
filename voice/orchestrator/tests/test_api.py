@@ -277,3 +277,119 @@ def test_existing_backend_mount_accepts_voice_upload_and_delete_cors(tmp_path, m
         response = client.options(f'/api/voice/sessions/{sid}', headers={
             'Origin': 'http://localhost:5173', 'Access-Control-Request-Method': 'DELETE'})
         assert response.status_code == 200
+
+
+class TwoSentenceGenerator(StubReplyGenerator):
+    def generate(self, history):
+        return 'The first sentence is ready quickly. The second sentence takes much longer to synthesize.'
+
+
+class SlowSecondSentence(StubSynthesizer):
+    """First sentence immediately, later sentences slowly, like Kokoro on a CPU."""
+    def __init__(self, delay=.6, fail_after_first=False):
+        self.delay, self.fail_after_first = delay, fail_after_first
+
+    def synthesize_stream(self, text, out_dir, *, voice=None, speed=1.0):
+        for i, chunk in enumerate(super().synthesize_stream(text, out_dir, voice=voice, speed=speed)):
+            if i:
+                time.sleep(self.delay)
+                if self.fail_after_first:
+                    from voice.contracts import SynthesisError
+                    raise SynthesisError('private canary')
+            yield chunk
+
+
+def wait_until(check, timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    while not check():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(.02)
+    return True
+
+
+def test_turn_returns_at_first_sentence_and_tts_url_streams_the_whole_reply(setup):
+    import wave, io
+    parts, create_app = setup
+    parts.generator, parts.synthesizer = TwoSentenceGenerator(), SlowSecondSentence()
+    with TestClient(create_app(parts)) as client:
+        sid = session(client)
+        started = time.monotonic()
+        result = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
+        assert time.monotonic() - started < .5, 'turn waited for the whole reply audio'
+        assert result['tts'] is None and result['tts_url'] and 'tts_failed' not in result['warnings']
+        streamed = client.get(result['tts_url']).content  # progressive WAV, ends when synthesis finishes
+        assert streamed[:4] == b'RIFF' and streamed[8:16] == b'WAVEfmt '
+        assert wait_until(lambda: client.get(f'/api/voice/sessions/{sid}/turns/1').json()['tts'] is not None)
+        final = client.get(f'/api/voice/sessions/{sid}/turns/1').json()
+        with wave.open(io.BytesIO(client.get(final['tts_url']).content)) as w:
+            assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (config.TTS_SAMPLE_RATE, 1, 2)
+            frames = w.getnframes()
+        # The stream carried exactly the frames of the joined file (both sentences plus the gap).
+        assert len(streamed) - 44 == frames * 2
+        assert abs(final['tts']['duration_s'] - frames / config.TTS_SAMPLE_RATE) < 1e-6
+        assert final['tts']['text'].startswith('The first sentence') and final['tts']['text'].endswith('synthesize.')
+
+
+def test_failure_after_first_sentence_is_recorded_without_partial_audio(setup):
+    parts, create_app = setup
+    parts.generator, parts.synthesizer = TwoSentenceGenerator(), SlowSecondSentence(delay=.05, fail_after_first=True)
+    with TestClient(create_app(parts)) as client:
+        sid = session(client)
+        result = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
+        assert result['tts_url']
+        assert wait_until(lambda: 'tts_failed' in client.get(f'/api/voice/sessions/{sid}/turns/1').json()['warnings'])
+        final = client.get(f'/api/voice/sessions/{sid}/turns/1').json()
+        assert final['tts'] is None and final['tts_url'] is None and 'private canary' not in str(final)
+
+
+def test_streaming_can_be_disabled(setup, monkeypatch):
+    parts, create_app = setup
+    monkeypatch.setenv('VOICE_TTS_STREAM', '0')
+    parts.generator, parts.synthesizer = TwoSentenceGenerator(), SlowSecondSentence(delay=.3)
+    with TestClient(create_app(parts)) as client:
+        sid = session(client)
+        result = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
+        assert result['tts'] is not None and result['tts']['text'].startswith('The first sentence')
+
+
+def test_delete_during_streamed_speech_leaves_no_files(setup):
+    parts, create_app = setup
+    parts.generator, parts.synthesizer = TwoSentenceGenerator(), SlowSecondSentence(delay=.4)
+    with TestClient(create_app(parts)) as client:
+        sid = session(client)
+        assert client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()['tts_url']
+        assert client.delete(f'/api/voice/sessions/{sid}').status_code == 204
+        assert not config.session_dir(sid).exists()
+        time.sleep(.5)
+        assert not config.session_dir(sid).exists(), 'speech worker recreated the deleted session folder'
+
+
+def test_compare_voice_waits_for_streamed_reply_audio(setup):
+    parts, create_app = setup
+    parts.generator, parts.synthesizer = TwoSentenceGenerator(), SlowSecondSentence(delay=.3)
+    with TestClient(create_app(parts)) as client:
+        sid = session(client)
+        client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'})
+        response = client.post(f'/api/voice/sessions/{sid}/turns/1/compare-voice', json={'speed': 1.0})
+        assert response.status_code == 200 and response.json()['tts'] is not None
+
+
+def test_startup_warms_up_components_that_support_it(setup, monkeypatch):
+    parts, create_app = setup
+    calls = []
+    class WarmSpeech(StubSpeechInput):
+        def warm_up(self):
+            calls.append('speech')
+    class WarmSynth(StubSynthesizer):
+        def warm_up(self):
+            calls.append('synthesizer')
+    parts.speech, parts.synthesizer = WarmSpeech(), WarmSynth()
+    monkeypatch.setenv('VOICE_WARMUP', '1')
+    with TestClient(create_app(parts)):
+        assert wait_until(lambda: calls == ['speech', 'synthesizer'])
+    monkeypatch.setenv('VOICE_WARMUP', '0')
+    calls.clear()
+    with TestClient(create_app(parts)):
+        time.sleep(.1)
+    assert calls == []

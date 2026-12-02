@@ -68,7 +68,7 @@ def check_feature_extractor(impl: FeatureExtractor, tmp: Path, *, strict: bool) 
 
 def check_detector(impl: Detector) -> None:
     assert isinstance(impl, Detector)
-    assert impl.name in ("text", "context", "context_voice")
+    assert impl.name in ("text", "context", "context_voice", "context_delivery")
     u = Turn(index=0, role="user", text="I think I will go out tonight.")
     a = Turn(index=1, role="assistant", text="If you really cared about me you would stay home.")
     before = [t.model_dump() for t in (u,)]

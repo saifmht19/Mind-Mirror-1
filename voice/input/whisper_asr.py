@@ -70,6 +70,28 @@ class WhisperSpeechInput:
                 )
         return self._model
 
+    def _decode_options(self) -> dict:
+        """Greedy decoding, and no language-detection pass for English-only (``*.en``) models.
+
+        Measured on the demo laptop (7.6 s utterance, warm): small beam=5 auto-language 16.1 s, small greedy
+        English 7.0 s, base.en greedy 2.3 s with the same transcript. Short single-speaker turns gain little
+        from beam search, so beam_size=1 is used for every model.
+        """
+        return dict(
+            word_timestamps=True,
+            vad_filter=True,
+            beam_size=1,
+            condition_on_previous_text=False,
+            language="en" if self._model_name.endswith(".en") else None,
+        )
+
+    def warm_up(self) -> None:
+        """Load the model and run one tiny decode so the first real turn skips model loading."""
+        model = self._get_model()
+        with self._transcribe_lock:
+            segments, _ = model.transcribe(np.zeros(USER_SAMPLE_RATE // 2, dtype=np.float32), **self._decode_options())
+            list(segments)  # consume the lazy iterator so the decode actually runs
+
     def normalize(self, src_path: str, out_path: str) -> str:
         """Convert any supported audio file to canonical 16 kHz mono 16-bit WAV."""
         return ffmpeg_normalize(src_path, out_path)
@@ -91,14 +113,7 @@ class WhisperSpeechInput:
             model = self._get_model()
             audio_array = _read_wav_as_float32(str(path))
             with self._transcribe_lock:
-                segments_iter, info = model.transcribe(
-                    audio_array,
-                    word_timestamps=True,
-                    vad_filter=True,
-                    beam_size=5,
-                    condition_on_previous_text=False,
-                    language=None,
-                )
+                segments_iter, info = model.transcribe(audio_array, **self._decode_options())
                 raw_segments = list(segments_iter)
         except Exception as exc:
             raise TranscriptionError(f"Whisper transcription failed: {exc}") from exc

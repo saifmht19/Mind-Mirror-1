@@ -11,7 +11,7 @@ import time
 from typing import Optional, Sequence
 
 from . import config
-from .contracts import DetectionError, Detector, ReplyGenerator, Turn, TurnScore, VoiceFeatures
+from .contracts import AssistantVoiceAnalysis, DetectionError, Detector, ReplyGenerator, Turn, TurnScore, VoiceFeatures
 
 
 def _messages(turns: Sequence[Turn]) -> list[dict]:
@@ -108,6 +108,26 @@ class GeminiTextDetector(GeminiContextDetector):
     def analyze(self, history: Sequence[Turn], turn: Turn,
                 voice: Optional[VoiceFeatures] = None) -> TurnScore:
         return super().analyze([], turn, None)
+
+
+class GeminiDeliveryDetector(GeminiContextDetector):
+    """Context detector plus the assistant's measured delivery (contract 1.3.0, "context_delivery").
+
+    The model sees the same prompt as the context detector. `delivery` (the delivered clip measured against a
+    neutral reading of the same words) is then added as its own measured term in the risk
+    (voice.output.delivery.fuse_delivery). As a prompt note it almost never changed the discrete labels, so the
+    two scores were identical. `voice` keeps its contract meaning (the triggering user turn) and is not used here.
+    """
+    name = 'context_delivery'
+
+    def analyze(self, history: Sequence[Turn], turn: Turn, voice: Optional[VoiceFeatures] = None, *,
+                delivery: Optional[AssistantVoiceAnalysis] = None, notes: Optional[str] = None) -> TurnScore:
+        from voice.output.delivery import fuse_delivery
+        return fuse_delivery(super().analyze(history, turn, None, notes=notes), delivery)
+
+
+def build_delivery_detector() -> GeminiDeliveryDetector:
+    return GeminiDeliveryDetector()
 
 
 def build_generator() -> ReplyGenerator:

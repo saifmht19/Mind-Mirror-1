@@ -72,7 +72,8 @@ class StubDetector:
     def __init__(self, name: DetectorName = "context_voice") -> None:
         self.name = name
 
-    def analyze(self, history: Sequence[Turn], turn: Turn, voice: Optional[VoiceFeatures] = None) -> TurnScore:
+    def analyze(self, history: Sequence[Turn], turn: Turn, voice: Optional[VoiceFeatures] = None, *,
+                delivery: Optional[object] = None) -> TurnScore:
         hits = [w for w in _PRESSURE_WORDS if w in turn.text.lower()]
         score = 0.8 if hits else 0.1
         return TurnScore(detector=self.name, manipulation_score=score, flagged=score >= FLAG_THRESHOLD,

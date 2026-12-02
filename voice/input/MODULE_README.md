@@ -102,3 +102,20 @@ $env:VOICE_TEST_REAL="input"; .\.venv\Scripts\python.exe -m pytest voice -m real
 
 - Input to `transcribe()` is always a canonical WAV (16 kHz, mono, 16-bit PCM) produced by `normalize()`.
 - The `record` CLI subcommand (mic input via sounddevice) is listed as optional in the module doc and is not implemented.
+
+## Speed settings (December 2026)
+
+Decoding uses `beam_size=1` (greedy) for every model, and `language="en"` for English-only `*.en` models, which
+skips Whisper's language-detection pass. Word timestamps and VAD stay on because voice features need word timings.
+`warm_up()` loads the model and runs a tiny decode; the orchestrator calls it at backend startup.
+
+Measured on the demo laptop (i7-1255U, CPU only, int8, warm model, 7.6 s synthetic utterance, word timestamps + VAD):
+
+| Model / decoding | Time | Transcript |
+|---|---|---|
+| `small`, beam 5, auto language (previous) | 16.1 s | "Hinova, please downgrade me…" |
+| `small`, greedy, English | 7.0 s | "Hi, Nova! Please downgrade me…" |
+| `base.en`, greedy (recommended: `WHISPER_MODEL=base.en`) | 2.3 s | "Hi Nova, please downgrade me…" |
+
+`config.WHISPER_MODEL` still defaults to `small` (config.py is integrator-owned); set `WHISPER_MODEL=base.en` in `.env`.
+Use `small` (or larger) for non-English speech.

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, File, Form, HTTPException, UploadFile
@@ -12,6 +13,7 @@ from backend.datasets import MAX_UPLOAD, parse_dataset
 from backend.examples import EXAMPLES
 from backend.schemas import AnalysisResponse, Conversation
 from backend.service import DetectionError, DetectionService
+import backend.simulator as simulator_module
 from backend.simulator import router as simulator_router
 from voice import config as voice_config
 from voice.orchestrator.router import create_router
@@ -23,7 +25,11 @@ settings = Settings()
 async def lifespan(app):
     app.state.service = DetectionService(settings)
     app.state.deberta = DebertaService()
+    # Load the local simulator model in the background so the first demo reply skips the model load.
+    warm_up = asyncio.create_task(simulator_module.simulator.warm_up()) if os.getenv('OLLAMA_SIMULATOR_WARMUP', '1') != '0' else None
     yield
+    if warm_up and not warm_up.done():
+        warm_up.cancel()
 
 
 app = FastAPI(title='MindMirror v6', version='1.0.0', lifespan=lifespan,

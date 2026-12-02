@@ -83,8 +83,8 @@ def impl_choice(kind: str) -> Impl:
 
 
 def detector_choice() -> str:
-    """MINDMIRROR_DETECTOR = text | context | context_voice (default context_voice)."""
+    """MINDMIRROR_DETECTOR = text | context | context_voice | context_delivery (default context_voice)."""
     value = os.getenv("MINDMIRROR_DETECTOR", "context_voice").strip().lower()
-    if value not in ("text", "context", "context_voice"):
+    if value not in ("text", "context", "context_voice", "context_delivery"):
         raise ValueError(f"MINDMIRROR_DETECTOR invalid: {value!r}")
     return value

@@ -194,3 +194,28 @@ def test_real_manifest_clips() -> None:
             assert _word_error_rate(expected, utt.transcript) < 0.30
         else:
             assert utt.transcript == ""
+
+
+def test_decoding_is_greedy_and_english_models_skip_language_detection() -> None:
+    english = WhisperSpeechInput(model_name="base.en")._decode_options()
+    assert english["beam_size"] == 1 and english["language"] == "en"
+    assert english["word_timestamps"] is True and english["vad_filter"] is True  # features need word timings
+    multilingual = WhisperSpeechInput(model_name="small")._decode_options()
+    assert multilingual["beam_size"] == 1 and multilingual["language"] is None
+
+
+def test_warm_up_loads_once_and_consumes_the_decode() -> None:
+    consumed = []
+
+    class FakeModel:
+        def transcribe(self, audio, **options):
+            assert audio.ndim == 1 and options["beam_size"] == 1
+            def segments():
+                consumed.append(True)
+                yield from ()
+            return segments(), SimpleNamespace(language="en")
+
+    impl = WhisperSpeechInput(model_name="base.en")
+    impl._model = FakeModel()
+    impl.warm_up()
+    assert consumed == [True]
