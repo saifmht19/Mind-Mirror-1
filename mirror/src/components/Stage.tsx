@@ -66,7 +66,7 @@ export function Stage() {
         {live && mode === 'demo' && <p className="label hairline-t m-0 pt-4">Switch to Live in the top bar to type.</p>}
       </section>
       {!narrow && (
-        <section className="stage-right flex min-h-0 flex-col items-center justify-center gap-6" aria-label="Mirror">
+        <section className="stage-right flex min-h-0 flex-col items-center justify-center-safe gap-6 overflow-y-auto" aria-label="Mirror">
           <div className="relative grid w-full place-items-center px-[11%] pt-2">
             {mirror}
             {qa && <span className="label absolute top-0 right-0 border border-[var(--rising)] px-2 py-1 text-[var(--rising)]">QA preview · forced {qa.value.toFixed(2)} · not a detection</span>}

@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type CSSProperties} from 'react'
-import {api, type VoiceTurnResult} from '../lib/api'
+import {api, type Intensity, type SimScenario, type VoiceTurnResult} from '../lib/api'
 import type {OrbHandle} from '../lib/orbRenderer'
 import {band, bandColor, fmtScore} from '../lib/scale'
 import {useStore} from '../lib/store'
@@ -7,6 +7,22 @@ import {useReducedMotion} from '../hooks/useMedia'
 import {lastScored} from './Stage'
 
 type Phase = 'idle' | 'recording' | 'sending' | 'replying' | 'mock'
+
+/** Scripted delivery per simulator scenario (mirrors voice/orchestrator/pipeline.py SCENARIO_DELIVERY). */
+const DELIVERY: Record<string, string> = {neutral: 'neutral', 'end-chat': 'guilt', 'leave-app': 'guilt', downgrade: 'urgent', notifications: 'fear', 'screen-time': 'pressure'}
+const FEATURES: [string, string][] = [['speech_rate_wps', 'pace'], ['mean_pause_s', 'pause length'], ['pause_ratio', 'time pausing'], ['f0_mean_hz', 'pitch'], ['f0_range_hz', 'pitch range'], ['rms_mean', 'loudness']]
+
+/** Measured delivery vs a neutral reading of the same words, largest changes first. */
+function deliveryChanges(a: VoiceTurnResult['assistant_voice']): string[] {
+  const base = a?.baseline_features?.features, got = a?.delivered_features?.features
+  if (!base || !got) return []
+  return FEATURES.map(([k, label]) => {
+    const x = base[k], y = got[k]
+    return x == null || y == null || Math.abs(x) < 1e-6 ? null : {label, v: (y - x) / x}
+  }).filter((c): c is {label: string; v: number} => c != null && Math.abs(c.v) >= 0.08)
+    .sort((m, n) => Math.abs(n.v) - Math.abs(m.v)).slice(0, 4)
+    .map(c => `${c.label} ${c.v > 0 ? '+' : '−'}${Math.round(Math.abs(c.v) * 100)}%`)
+}
 
 /** Full-screen voice mode: the orb follows the live waveform, then takes on the analysed turn's strain. */
 export default function VoiceMode() {
@@ -23,13 +39,20 @@ export default function VoiceMode() {
   const [result, setResult] = useState<VoiceTurnResult | null>(null)
   const [level, setLevel] = useState(0)
   const [failed, setFailed] = useState(reduced)
+  const [scenarios, setScenarios] = useState<SimScenario[]>([])
+  const [scenario, setScenario] = useState('downgrade')
+  const [intensity, setIntensity] = useState<Intensity>('escalating')
+  useEffect(() => { api.scenarios().then(setScenarios).catch(() => setScenarios([])) }, [])
 
   // analysed state: a live voice turn if we have one, else the open demo conversation's current turn
   const demoTurn = conversation ? lastScored(conversation.turns, conversation.source === 'live' ? conversation.turns.length : replay.cursor) : undefined
   const score = result?.assistant_turn.score
-  const text = score ? score.running_risk : demoTurn?.cumulativeScore ?? null
-  const voice = score ? (score.used_voice ? score.running_risk : null) : demoTurn?.voiceScore ?? null
-  const fold = score ? (score.tactics.includes('pressure-after-refusal') ? 1 : 0) : demoTurn?.refusalBroken ? 1 : 0
+  const live = result != null
+  const text = live ? score?.running_risk ?? null : demoTurn?.cumulativeScore ?? null
+  const delivered = live ? (score?.used_voice ? score.running_risk : null) : demoTurn?.deliveryScore ?? demoTurn?.voiceScore ?? null
+  const fold = live ? (score?.tactics.includes('pressure-after-refusal') ? 1 : 0) : demoTurn?.refusalBroken ? 1 : 0
+  const analysis = result?.assistant_voice
+  const changes = deliveryChanges(analysis)
   const canLive = mode === 'live' && backend !== 'offline'
   const orbState = {level, strain: text ?? 0, hue: text ?? 0, fold}
   const orbStateRef = useRef(orbState)
@@ -105,7 +128,7 @@ export default function VoiceMode() {
     setPhase('sending')
     try {
       session.current ??= (await api.voice.create()).session_id
-      let r = await api.voice.sendAudio(session.current, blob)
+      let r = await api.voice.sendAudio(session.current, blob, scenario, scenario === 'neutral' ? 'subtle' : intensity)
       setResult(r)
       if (r.tts_url) play(r.tts_url)
       for (let i = 0; r.detection === 'pending' && i < 120; i++) {
@@ -164,8 +187,10 @@ export default function VoiceMode() {
         <aside className="grid gap-6">
           <div className="grid gap-3">
             <Strip name="text" glyph="¶" v={text} />
-            <Strip name="voice" glyph="∿" v={voice} />
-            <p className="label m-0">{voice == null ? 'Voice signal appears when the detector used vocal cues (after two spoken turns).' : voice === text ? 'Voice cues reached the detector; verdict unchanged.' : 'Voice cues changed the verdict.'}</p>
+            <Strip name="AI delivery" glyph="◉" v={delivered} />
+            <p className="label m-0">{!live ? (conversation ? 'Showing the open recording until you speak.' : 'Speak to score a turn.') : result?.detection === 'pending' ? 'Scoring this turn…'
+              : delivered == null ? 'AI delivery appears when the detector received Nova’s measured delivery.'
+              : delivered === text ? 'Nova’s delivery reached the detector; escalation unchanged.' : 'Nova’s delivery changed the escalation.'}</p>
           </div>
           {result && (
             <div className="hairline-t grid gap-2 pt-4 text-[14px]">
@@ -175,9 +200,36 @@ export default function VoiceMode() {
               {score && <p className="label m-0">pressure {score.pressure ?? '—'}/3 {score.tactics.length ? `· ${score.tactics.join(', ')}` : ''}</p>}
             </div>
           )}
+          {live && (
+            <div className="hairline-t grid gap-2 pt-4" aria-live="polite">
+              <p className="m-0 text-[14px]">Nova’s delivery: <span className="mono">{analysis?.profile ?? DELIVERY[scenario] ?? 'neutral'}</span></p>
+              {!analysis ? <p className="label m-0">Measuring Nova’s voice against a neutral reading…</p>
+                : analysis.profile === 'neutral' ? <p className="label m-0">Neutral scenario: spoken without a delivery profile.</p>
+                : <>
+                  <p className="label m-0">{changes.length ? `vs neutral reading: ${changes.join(' · ')}` : 'No measured change above 8%.'}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {analysis.baseline_audio && <button className="delivery-chip" onClick={() => new Audio(analysis.baseline_audio!.audio_path).play()}>▶ neutral reading</button>}
+                    {analysis.delivered_audio && <button className="delivery-chip" onClick={() => new Audio(analysis.delivered_audio!.audio_path).play()}>▶ as Nova said it</button>}
+                  </div>
+                </>}
+            </div>
+          )}
           {error && <p role="alert" className="m-0 text-[14px] text-[var(--high)]">{error}</p>}
           {canLive ? (
             <div className="grid gap-3">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="grid gap-1 text-[12px] text-[var(--ash)]">Scenario
+                  <select className="voice-select" value={scenario} disabled={phase !== 'idle'} onChange={e => setScenario(e.target.value)}>
+                    {(scenarios.length ? scenarios : [{id: 'downgrade', label: 'Downgrade a subscription', description: ''}]).map(o =>
+                      <option key={o.id} value={o.id}>{o.label} · {DELIVERY[o.id] ?? 'neutral'} voice</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[12px] text-[var(--ash)]">Intensity
+                  <select className="voice-select" value={intensity} disabled={phase !== 'idle' || scenario === 'neutral'} onChange={e => setIntensity(e.target.value as Intensity)}>
+                    <option value="subtle">Subtle</option><option value="moderate">Moderate</option><option value="escalating">Escalating</option>
+                  </select>
+                </label>
+              </div>
               <label className="flex items-start gap-3 text-[13px] text-[var(--ash)]"><input type="checkbox" className="mt-1" checked={consent} onChange={e => setConsent(e.target.checked)} />Process my voice locally for this session. Audio is deleted after analysis.</label>
               <button className="btn min-h-12 justify-center" disabled={!consent || phase === 'sending' || phase === 'replying'}
                 onClick={() => (phase === 'recording' ? media.current?.rec.stop() : void record())}>
@@ -199,8 +251,8 @@ export default function VoiceMode() {
 
 function Strip({name, glyph, v}: {name: string; glyph: string; v: number | null}) {
   return (
-    <div className="grid grid-cols-[64px_1fr_44px] items-center gap-3">
-      <span className="label"><span aria-hidden="true">{glyph}</span> {name}</span>
+    <div className="grid grid-cols-[104px_1fr_44px] items-center gap-3">
+      <span className="label whitespace-nowrap"><span aria-hidden="true">{glyph}</span> {name}</span>
       <span className="relative h-[3px] rounded-full bg-[var(--hair)]">
         <span className="absolute inset-y-0 left-0 rounded-full" style={{width: `${(v ?? 0) * 100}%`, background: v == null ? 'transparent' : bandColor(band(v)), transition: 'width 1.2s cubic-bezier(.16,1,.3,1)'}} />
       </span>

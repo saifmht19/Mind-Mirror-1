@@ -66,6 +66,7 @@ export type Health = {status: string; gemini_configured: boolean; model: string}
 export type SimScenario = {id: string; label: string; description: string}
 export type SimStatus = {connected: boolean; model_available: boolean; model: string; message: string}
 export type ChatResponse = {text: string; stopped: boolean}
+export type Intensity = 'subtle' | 'moderate' | 'escalating'
 export type IsolatedVerdict = {turn_index: number; tactics: Tactic[]; primary_tactic: Tactic | null; pressure: number | null; evidence: TurnPrediction['evidence']; explanation: string; refusal_before: false; refusal_turn_index: null; risk: number | null; error?: string}
 
 export const api = {
@@ -116,11 +117,15 @@ export const api = {
 
   voice: {
     create: () => request<{session_id: string}>('/api/voice/sessions', {method: 'POST'}),
-    sendText: (id: string, text: string) => request<VoiceTurnResult>(`/api/voice/sessions/${id}/turns/text`, json({text})),
-    sendAudio: (id: string, blob: Blob) => {
+    /** scenario/intensity choose the simulator's behaviour; without them the backend uses the respectful control. */
+    sendText: (id: string, text: string, scenario = 'neutral', intensity: Intensity = 'subtle') =>
+      request<VoiceTurnResult>(`/api/voice/sessions/${id}/turns/text`, json({text, scenario, intensity})),
+    sendAudio: (id: string, blob: Blob, scenario = 'neutral', intensity: Intensity = 'subtle') => {
       const data = new FormData()
       const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
       data.append('audio', blob, `recording.${ext}`)
+      data.append('scenario', scenario)
+      data.append('intensity', intensity)
       return request<VoiceTurnResult>(`/api/voice/sessions/${id}/turns/audio`, {method: 'POST', body: data})
     },
     poll: (id: string, index: number) => request<VoiceTurnResult>(`/api/voice/sessions/${id}/turns/${index}`),
@@ -134,6 +139,9 @@ export type VoiceTurnResult = {
   user_turn: {index: number; text: string; voice?: {features?: Record<string, number | null> | null} | null}
   assistant_turn: {index: number; text: string; score?: {manipulation_score: number; flagged: boolean; tactics: string[]; pressure: number | null; evidence: string[]; running_risk: number | null; explanation: string; used_voice: boolean} | null}
   detection: 'done' | 'pending' | 'failed'
+  /** context_delivery: the assistant's measured delivery vs a neutral reading (contract 1.3.0) */
+  assistant_voice?: {status: 'pending' | 'done' | 'failed'; profile?: string | null; baseline_audio?: {audio_path: string} | null; delivered_audio?: {audio_path: string} | null;
+    baseline_features?: {features: Record<string, number | null>} | null; delivered_features?: {features: Record<string, number | null>} | null} | null
   tts_url: string | null
   warnings: string[]
   impl: Record<string, string>
