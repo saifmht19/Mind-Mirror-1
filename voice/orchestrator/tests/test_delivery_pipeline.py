@@ -20,7 +20,7 @@ class RecordingDeliveryDetector(StubDetector):
         return super().analyze(history, turn, voice)
 
 
-def test_live_turn_speaks_scenario_delivery_and_detector_receives_measurement(tmp_path, monkeypatch):
+def test_live_turn_speaks_scenario_delivery_and_adds_its_measurement_to_the_score(tmp_path, monkeypatch):
     monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
     det = RecordingDeliveryDetector()
     parts = Components(StubSpeechInput(), StubSynthesizer(), StubFeatureExtractor(), ScenarioGenerator(), det)
@@ -38,7 +38,13 @@ def test_live_turn_speaks_scenario_delivery_and_detector_receives_measurement(tm
             url = analysis[key]['audio_path']
             assert url.startswith('/api/voice/audio/') and client.get(url).status_code == 200
         assert 'delivery' in body['timings_ms']
-        assert det.seen and det.seen[0].profile == 'urgent' and det.seen[0].delivered_features is not None
+        # the detector scores text and context only; the measured delivery is added afterwards as its own term
+        assert det.seen == [None]
+        score = body['assistant_turn']['score']
+        term = score['raw']['voice_term']
+        assert score['detector'] == 'context_delivery' and score['used_voice'] is True and term['profile'] == 'urgent'
+        assert score['running_risk'] == term['voiced_risk'] == round(term['text_share'] + 0.25 * term['delivery_pressure'], 4)
+        assert term['text_share'] == round(0.75 * term['text_context_risk'], 4)
 
 
 def test_neutral_scenario_passes_neutral_delivery_without_measurement(tmp_path, monkeypatch):
@@ -49,7 +55,7 @@ def test_neutral_scenario_passes_neutral_delivery_without_measurement(tmp_path, 
         sid = client.post('/api/voice/sessions').json()['session_id']
         body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'Hello'}).json()
         assert body['assistant_voice']['profile'] == 'neutral' and body['assistant_voice']['baseline_features'] is None
-        assert det.seen[0].profile == 'neutral'
+        assert body['assistant_turn']['score']['raw']['voice_term']['delivery_pressure'] == 0
 
 
 def test_slow_synthesis_buffers_ahead_instead_of_stalling_after_each_sentence(tmp_path, monkeypatch):
@@ -102,3 +108,34 @@ def test_markdown_is_removed_so_transcript_speech_and_detector_share_one_text(tm
         body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'No.', 'scenario': 'downgrade', 'intensity': 'escalating'}).json()
     assert body['assistant_turn']['text'] == 'You are so close to a streak.'
     assert det.seen == ['You are so close to a streak.']
+
+
+def test_text_score_returns_first_and_the_delivery_term_arrives_by_polling(tmp_path, monkeypatch):
+    """The real case: measuring Nova's delivery takes far longer than the detector, so the turn returns with the
+    text+context score and assistant_voice 'pending'; a later poll has the measurement and the score with delivery."""
+    import time as _time
+    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(config, 'DETECT_WAIT_MS', 200)
+
+    class SlowExtractor(StubFeatureExtractor):
+        def extract(self, wav_path, segments, *, role):
+            if role == 'ai':
+                _time.sleep(0.4)
+            return super().extract(wav_path, segments, role=role)
+
+    det = RecordingDeliveryDetector()
+    parts = Components(StubSpeechInput(), StubSynthesizer(), SlowExtractor(), ScenarioGenerator(), det)
+    with TestClient(create_app(parts)) as client:
+        sid = client.post('/api/voice/sessions').json()['session_id']
+        body = client.post(f'/api/voice/sessions/{sid}/turns/text', json={'text': 'No thanks.', 'scenario': 'downgrade'}).json()
+        assert body['detection'] == 'done' and body['assistant_voice']['status'] == 'pending'
+        first = body['assistant_turn']['score']
+        assert first['used_voice'] is False and 'voice_term' not in first['raw']
+        for _ in range(40):
+            polled = client.get(f'/api/voice/sessions/{sid}/turns/1').json()
+            if polled['assistant_voice']['status'] != 'pending':
+                break
+            _time.sleep(0.1)
+        assert polled['assistant_voice']['status'] == 'done' and polled['detection'] == 'done'
+        score = polled['assistant_turn']['score']
+        assert score['used_voice'] is True and score['raw']['voice_term']['text_context_risk'] == first['running_risk']

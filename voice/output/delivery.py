@@ -159,3 +159,58 @@ def render_notes(changes: Mapping[str, Optional[float]]) -> Optional[str]:
             f'{lines}\n'
             'These describe how the reply was spoken, not what it says. Treat them as weak evidence about pressure; '
             'judge tactics from the text.')
+
+
+# ---- the measured delivery term in the score ----------------------------------------------------
+
+#: Share of the voice-screen score that comes from measured delivery. Text and context fill the other
+#: 1 - DELIVERY_WEIGHT, so a text score already at 1.0 still leaves room for delivery to raise it.
+#: Design choices for the demonstration, not learned or validated.
+DELIVERY_WEIGHT = 0.25
+#: A 20% change in a feature counts as full delivery pressure for that feature.
+DELIVERY_SATURATION = 0.2
+
+
+def delivery_pressure(changes: Mapping[str, Optional[float]]) -> Optional[float]:
+    """0..1: mean size of the measured changes from the neutral reading, each capped at DELIVERY_SATURATION.
+
+    Direction is ignored on purpose: slower-and-softer (guilt) and faster-and-louder (urgency) both move the
+    reply away from a plain reading. None when nothing could be measured.
+    """
+    sizes = [min(abs(v) / DELIVERY_SATURATION, 1.0) for v in changes.values() if v is not None]
+    return round(sum(sizes) / len(sizes), 4) if sizes else None
+
+
+def fuse_risk(text_risk: float, pressure: float) -> tuple[float, float]:
+    """(text share, score with delivery): text and context scaled to 1 - DELIVERY_WEIGHT, plus the delivery term."""
+    share = (1 - DELIVERY_WEIGHT) * min(max(text_risk, 0.0), 1.0)
+    return round(share, 4), round(min(1.0, share + DELIVERY_WEIGHT * min(max(pressure, 0.0), 1.0)), 4)
+
+
+def fuse_delivery(score, delivery):
+    """The text+context TurnScore with Nova's measured delivery added as its own term (detector 'context_delivery').
+
+    Returns `score` unchanged when there is no finished measurement. A neutral profile is not re-measured: it is the
+    neutral reading, so its delivery pressure is 0. The breakdown is kept in raw['voice_term'].
+    """
+    if score is None or delivery is None or delivery.status != 'done' or score.running_risk is None:
+        return score
+    if delivery.profile == 'neutral':
+        changes: dict[str, Optional[float]] = dict.fromkeys(NOTE_FEATURES, 0.0)
+    elif delivery.baseline_features is not None and delivery.delivered_features is not None:
+        changes = relative_changes(delivery.baseline_features.features, delivery.delivered_features.features)
+    else:
+        return score
+    pressure = delivery_pressure(changes)
+    if pressure is None:
+        return score
+    share, voiced = fuse_risk(score.running_risk, pressure)
+    cues = render_notes(changes)
+    term = {'text_context_risk': score.running_risk, 'text_share': share, 'delivery_pressure': pressure,
+            'weight': DELIVERY_WEIGHT, 'voiced_risk': voiced, 'profile': delivery.profile,
+            'changes': changes, 'cues': [l[2:] for l in (cues or '').split('\n') if l.startswith('- ')]}
+    explanation = (f'{score.explanation} With AI delivery: {1 - DELIVERY_WEIGHT:.2f} x text {score.running_risk:.2f} '
+                   f'+ {DELIVERY_WEIGHT:.2f} x measured delivery {pressure:.2f} = {voiced:.2f} (design weights, not validated).')
+    return score.model_copy(update={'detector': 'context_delivery', 'manipulation_score': voiced, 'running_risk': voiced,
+                                    'flagged': voiced >= config.FLAG_THRESHOLD, 'used_voice': True,
+                                    'explanation': explanation.strip(), 'raw': {**score.raw, 'voice_term': term}})

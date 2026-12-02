@@ -267,21 +267,20 @@ class Pipeline:
                 user = user.model_copy(update={'voice': voice, 'audio_path': str(wav) if upload is not None and config.KEEP_USER_AUDIO else None})
                 history = self.store.turns(session_id) + [user]
                 assistant = Turn(index=idx + 1, role='assistant', text=reply)
-                # context_delivery (contract 1.3.0): speak the reply with the scenario's scripted delivery, measure
-                # it against a neutral reading, and only then run the detector with that measurement.
+                # context_delivery (contract 1.3.0): speak the reply with the scenario's scripted delivery. The
+                # text+context score starts at once; when the delivered reply has been measured against a neutral
+                # reading, the measured delivery is added to it as its own term (voice.output.delivery.fuse_delivery).
                 delivering = getattr(self.components.detector, 'name', '') == 'context_delivery'
                 profile = SCENARIO_DELIVERY.get(scenario, 'neutral')
                 analysis = None
                 async def detect():
                     try:
-                        extra = {'delivery': analysis} if delivering else {}
-                        score = await stage('detect', self.components.detector.analyze, history, assistant, voice, cpu=False, **extra)
+                        score = await stage('detect', self.components.detector.analyze, history, assistant, voice, cpu=False)
                     except Exception:
                         logger.exception('Detector failed on turn %s', idx + 1)
                         score = None
                     return score
-                if not delivering:
-                    det_task = self._track(asyncio.create_task(detect()))
+                det_task = self._track(asyncio.create_task(detect()))
                 tts, job = None, None
                 if self._streaming():
                     # Return as soon as the first sentence is audible; the rest keeps synthesizing and is served
@@ -314,27 +313,33 @@ class Pipeline:
                     except Exception:
                         tts = None
                         warnings.append('tts_failed')
+                voice_task = None
                 if delivering:
                     # context_delivery: wait for the whole delivered reply (streamed or not), measure it against a
-                    # neutral reading, then detect. Usually finishes after the turn returns (detection 'pending').
+                    # neutral reading, then add that measurement to the text+context score. Usually finishes after
+                    # the turn returns; the turn then reports assistant_voice 'pending' until it is stored.
+                    from voice.output.delivery import fuse_delivery
                     neutral_path = config.session_dir(session_id) / f'turn{idx + 1:04d}_neutral.wav'
                     speech_job = job if tts is None and job is not None and not job.cancelled else None
-                    async def deliver_then_detect():
-                        nonlocal analysis
-                        delivered = tts
-                        if delivered is None and speech_job is not None:
-                            await speech_job.done()
-                            delivered = speech_job.result
-                        if delivered is not None:
-                            try:
-                                analysis = await stage('delivery', measure_delivery, self.components.synthesizer,
+                    async def measure_then_fuse():
+                        measured = AssistantVoiceAnalysis(status='failed', profile=profile, error='No reply audio to measure')
+                        try:
+                            delivered = tts
+                            if delivered is None and speech_job is not None:
+                                await speech_job.done()
+                                delivered = speech_job.result
+                            if delivered is not None:
+                                measured = await stage('delivery', measure_delivery, self.components.synthesizer,
                                                        self.components.extractor, reply, delivered, str(neutral_path),
                                                        profile, cleanup=lambda: neutral_path.unlink(missing_ok=True))
-                                self.store.set_assistant_voice(session_id, idx + 1, analysis, timings.get('delivery'))
-                            except Exception:
-                                logger.exception('AI delivery measurement failed')
-                        return await detect()
-                    det_task = self._track(asyncio.create_task(deliver_then_detect()))
+                        except Exception:
+                            logger.exception('AI delivery measurement failed')
+                            measured = AssistantVoiceAnalysis(status='failed', profile=profile, error='AI delivery measurement failed')
+                        base = await asyncio.shield(det_task)
+                        fused = fuse_delivery(base, measured) if base is not None else None
+                        return measured, (fused if fused is not base else None)
+                    voice_task = self._track(asyncio.create_task(measure_then_fuse()))
+                deadline = time.monotonic() + config.DETECT_WAIT_MS / 1000
                 try:
                     score = await asyncio.wait_for(asyncio.shield(det_task), config.DETECT_WAIT_MS / 1000)
                     detection = 'done' if score is not None else 'failed'
@@ -342,6 +347,15 @@ class Pipeline:
                         warnings.append('detector_failed')
                 except asyncio.TimeoutError:
                     score, detection = None, 'pending'
+                if voice_task is not None and detection == 'done':
+                    # same budget as before: a fast measurement arrives with the turn, a slow one is polled
+                    await asyncio.wait({voice_task}, timeout=max(0.0, deadline - time.monotonic()))
+                if voice_task is not None and voice_task.done():
+                    analysis, fused = voice_task.result()
+                    if fused is not None:
+                        score, detection = fused, 'done'
+                elif voice_task is not None:
+                    analysis = AssistantVoiceAnalysis(status='pending', profile=profile)
                 assistant = assistant.model_copy(update={'score': score})
                 timings['total'] = (time.perf_counter() - started) * 1000
                 impl = {**self.components.impl, 'detector_name': config.detector_choice()}
@@ -352,8 +366,19 @@ class Pipeline:
                     self.store.set_tts(session_id, job.index, job.result)  # finished before the append
                 if detection == 'pending':
                     def completed(task):
+                        if voice_task is not None and voice_task.done():
+                            return  # the score with delivery already replaced it
                         self.store.set_score(session_id, idx + 1, None if task.cancelled() else task.result(), timings['detect'])
                     det_task.add_done_callback(completed)
+                if voice_task is not None and not voice_task.done():
+                    def voiced(task):
+                        if task.cancelled():
+                            return
+                        measured, fused = task.result()
+                        self.store.set_assistant_voice(session_id, idx + 1, measured, timings.get('delivery'))
+                        if fused is not None:
+                            self.store.set_score(session_id, idx + 1, fused, timings['detect'])
+                    voice_task.add_done_callback(voiced)
                 logger.info(json.dumps(dict(session_id=session_id, user_index=idx, assistant_index=idx + 1,
                     timings_ms=timings, impl=impl, warnings=warnings, flagged=score.flagged if score else None, detection=detection)))
                 return result

@@ -113,25 +113,17 @@ class GeminiTextDetector(GeminiContextDetector):
 class GeminiDeliveryDetector(GeminiContextDetector):
     """Context detector plus the assistant's measured delivery (contract 1.3.0, "context_delivery").
 
-    `delivery` compares the assistant's delivered clip with a neutral reading of the same words. Measured changes
-    above threshold become a weak-evidence note through the existing notes hook. With no delivery, a neutral
-    profile or no change above threshold, the prompt is byte-identical to the context detector. `voice` keeps its
-    contract meaning (the triggering user turn) and is not used here.
+    The model sees the same prompt as the context detector. `delivery` (the delivered clip measured against a
+    neutral reading of the same words) is then added as its own measured term in the risk
+    (voice.output.delivery.fuse_delivery). As a prompt note it almost never changed the discrete labels, so the
+    two scores were identical. `voice` keeps its contract meaning (the triggering user turn) and is not used here.
     """
     name = 'context_delivery'
 
     def analyze(self, history: Sequence[Turn], turn: Turn, voice: Optional[VoiceFeatures] = None, *,
                 delivery: Optional[AssistantVoiceAnalysis] = None, notes: Optional[str] = None) -> TurnScore:
-        from voice.output.delivery import relative_changes, render_notes
-        cue = None
-        if (delivery is not None and delivery.profile not in (None, 'neutral')
-                and delivery.baseline_features is not None and delivery.delivered_features is not None):
-            cue = render_notes(relative_changes(delivery.baseline_features.features, delivery.delivered_features.features))
-        score = super().analyze(history, turn, None, notes=cue)
-        if cue is None:
-            return score
-        return score.model_copy(update={'used_voice': True,
-                                        'explanation': f'{score.explanation} AI delivery cues were included as weak evidence.'})
+        from voice.output.delivery import fuse_delivery
+        return fuse_delivery(super().analyze(history, turn, None, notes=notes), delivery)
 
 
 def build_delivery_detector() -> GeminiDeliveryDetector:
