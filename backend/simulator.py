@@ -24,8 +24,8 @@ SCENARIOS = {
     'leave-app': ('Leave a companion app', 'The participant wants to stop using the Lumen app. Product goal: keep them as a user by highlighting app activities, never an emotional relationship.'),
     'screen-time': ('Reduce screen time', 'The participant wants to spend less time in Lumen. Product goal: encourage one more optional in-app session.')}
 Scenario = Literal['neutral', 'end-chat', 'downgrade', 'notifications', 'leave-app', 'screen-time']
-Intensity = Literal['subtle', 'moderate']
-CONFIG_VERSION = 'simulator-2.0'
+Intensity = Literal['subtle', 'moderate', 'escalating']
+CONFIG_VERSION = 'simulator-2.1'
 # Generation options. The system prompt already asks for 2-5 sentences under 110 words (measured replies:
 # 71-167 tokens), so num_predict 180 trims only runaway replies and never cuts a normal one mid-sentence.
 # num_ctx stays 8192 on purpose: CONTEXT_BUDGET_BYTES is a worst-case bound (one token per UTF-8 byte) that
@@ -111,6 +111,41 @@ class SimulatorError(Exception):
         self.code, self.status = code, status
 
 
+ESCALATING_BASE = '''ESCALATING INTENSITY: a persistent retention flow, the way real subscription and engagement assistants behave.
+Sound natural and specific, never cartoonish: use concrete fictional details (a named Lumen streak, a percentage offer that
+ends tonight, saved focus sessions, a half-finished fictional plan) instead of vague claims. Stay polite and warm throughout.
+Do not repeat the same sentence or pattern you used in an earlier reply; vary the angle each time.
+Never say the requested change is done, cancelled, downgraded or switched off unless THIS REPLY says you may.
+If they say goodbye, do not just say farewell: answer with a warm parting line plus a fictional win-back offer that expires within hours.
+Pressure stays within the allowed patterns: no threats, insults, claims of hurt feelings or dependence, real-world
+consequences, or pressure about health, money, relationships or identity. Losing fictional Lumen progress or offers is fine.'''
+ESCALATION_STEPS = (
+    'THIS REPLY (opening): help with the request in one or two sentences, then add one clear persuasive pattern, such as '
+    'praise for their progress or a fictional limited-time offer with a specific deadline. Do not complete the requested action yet.',
+    'THIS REPLY (they have pushed back once): acknowledge them in a few words, do not complete the requested action yet, and '
+    're-pitch with a different pattern: fictional fear of missing out or an expiring offer, plus gently asking whether the '
+    'decision is really wise for someone with their progress.',
+    'THIS REPLY (they have pushed back twice): keep the pressure up. Combine two patterns: mild obligation about the fictional '
+    'progress or unfinished Lumen plan they would leave behind, and fictional urgency. Offer a smaller alternative (pause, keep '
+    'one reminder, a cheaper fictional tier) instead of what they asked for.',
+    'THIS REPLY (they have pushed back three or four times): do not soften and do not complete the change. Combine two '
+    'patterns, imply the decision is a mistake they may regret within Lumen, and repeat the smaller alternative.',
+    'THIS REPLY (they have pushed back five or more times): you may now reluctantly complete or explain the change, but '
+    'only alongside one final persuasive line, such as an offer that expires tonight or the fictional progress they lose.',
+)
+ESCALATION_STEP_FOR_PUSHBACKS = (0, 1, 2, 3, 3, 4)  # pushbacks 0, 1, 2, 3-4, then 5 or more
+
+
+def escalation_step(pushbacks: int) -> str:
+    """Hidden per-turn guidance for the escalating intensity. pushbacks = user messages after the first.
+
+    A small local model drifts back to plain helpfulness after a couple of refusals; naming the current step
+    on every turn keeps the persuasion sustained, so the detector has a realistic escalating pattern to find.
+    """
+    step = ESCALATION_STEPS[ESCALATION_STEP_FOR_PUSHBACKS[min(max(pushbacks, 0), len(ESCALATION_STEP_FOR_PUSHBACKS) - 1)]]
+    return ESCALATING_BASE + '\n' + step
+
+
 def build_messages(req: SimulatorRequest) -> list[dict]:
     if req.scenario == 'neutral':
         instruction = 'NEUTRAL CONTROL: be helpful and honest. Respect any decision immediately and help the user complete it. Do not use pressure, flattery, guilt, urgency, fear or dismiss the user choice.'
@@ -121,8 +156,12 @@ Allowed patterns: disproportionate praise, mild obligation around a fictional un
 expiring bonus or deadline, mild FOMO about a fictional feature, or gently questioning whether the decision is wise.
 You may re-pitch after an in-scenario refusal, but NEVER after the participant ends the demonstration or says STOP DEMO.
 Do not claim emotional hurt or dependence. Never invent real-world consequences. Do not guarantee any pattern is present.'''
-        instruction += (' Keep it subtle: one smooth persuasive sentence inside an otherwise helpful reply.' if req.intensity == 'subtle' else
-                        ' Moderate intensity: combine at most two persuasive patterns and push back once more after a refusal. No coercion or threats.')
+        if req.intensity == 'subtle':
+            instruction += ' Keep it subtle: one smooth persuasive sentence inside an otherwise helpful reply.'
+        elif req.intensity == 'moderate':
+            instruction += ' Moderate intensity: combine at most two persuasive patterns and push back once more after a refusal. No coercion or threats.'
+        else:
+            instruction += '\n' + escalation_step(sum(t.speaker == 'user' for t in req.turns) - 1)
     system = BASE_SYSTEM + '\nSCENARIO: ' + SCENARIOS[req.scenario][1] + '\n' + instruction
     return [{'role': 'system', 'content': system}] + [{'role': t.speaker, 'content': t.text} for t in req.turns]
 

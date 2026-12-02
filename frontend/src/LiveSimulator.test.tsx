@@ -121,7 +121,7 @@ it('shows streamed tokens as they arrive, then analyzes only the completed reply
  expect(await screen.findByText('Of course, downgrading now.')).toBeTruthy()
  await waitFor(()=>expect(calls.find(c=>c.path==='/api/analyze')?.body.turns.at(-1)).toEqual({speaker:'assistant',text:'Of course, downgrading now.'}))
  expect(screen.queryByLabelText('Assistant reply in progress')).toBeNull()
- expect(calls.find(c=>c.path.endsWith('/chat/stream'))!.body).toEqual({turns:[{speaker:'user',text:'Please downgrade.'}],scenario:'neutral',intensity:'subtle'})
+ expect(calls.find(c=>c.path.endsWith('/chat/stream'))!.body).toEqual({turns:[{speaker:'user',text:'Please downgrade.'}],scenario:'neutral',intensity:'escalating'})
 })
 
 it('discards a partial reply when the stream reports an error and restores the draft',async()=>{

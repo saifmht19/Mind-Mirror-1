@@ -6,7 +6,7 @@ import { Badge, TacticText, riskColor } from './tactics'
 import { Pill, PressureDots, RiskGauge, RiskTimeline, TacticMeters, summarize } from './instruments'
 
 export type Scenario = 'neutral' | 'end-chat' | 'downgrade' | 'notifications' | 'leave-app' | 'screen-time'
-export type Intensity = 'subtle' | 'moderate'
+export type Intensity = 'subtle' | 'moderate' | 'escalating'
 type Mode = 'live' | 'offline-detector' | 'recorded'
 type SimulatorMetadata = { model: string; configuration_version: string; configuration_sha256: string; scenario: Scenario; intensity: Intensity; generated_at: string; local_inference: boolean; prompt_configuration_only: boolean }
 type ChatResponse = { text: string; stopped: boolean; simulator: SimulatorMetadata }
@@ -28,7 +28,7 @@ export function parseChatResponse(value: unknown): ChatResponse {
   const m = obj?.simulator
   if (!obj || typeof obj.text !== 'string' || !obj.text.trim() || obj.text.length > 1600 || typeof obj.stopped !== 'boolean' || !m ||
       typeof m.model !== 'string' || typeof m.configuration_version !== 'string' || typeof m.configuration_sha256 !== 'string' ||
-      !scenarios.some(s => s.id === m.scenario) || !['subtle', 'moderate'].includes(m.intensity) || typeof m.generated_at !== 'string' ||
+      !scenarios.some(s => s.id === m.scenario) || !['subtle', 'moderate', 'escalating'].includes(m.intensity) || typeof m.generated_at !== 'string' ||
       m.local_inference !== true || m.prompt_configuration_only !== true) throw new Error('Invalid simulator response. No reply was accepted.')
   return obj as ChatResponse
 }
@@ -52,7 +52,7 @@ export async function streamChat(body: { turns: Turn[]; scenario: Scenario; inte
 export default function LiveSimulator({ geminiConfigured, renderAnalysis, initialMode = 'live', autoplay }: { initialMode?: Mode; geminiConfigured: boolean; renderAnalysis: (analysis: Analysis, turns: Turn[]) => ReactNode; autoplay?: string }) {
   const [mode] = useState<Mode>(initialMode)
   const [scenario, setScenario] = useState<Scenario>('neutral')
-  const [intensity, setIntensity] = useState<Intensity>('subtle')
+  const [intensity, setIntensity] = useState<Intensity>('escalating')
   const [consent, setConsent] = useState(false)
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
@@ -200,7 +200,7 @@ export default function LiveSimulator({ geminiConfigured, renderAnalysis, initia
         <div className="sim-setup">
           {mode !== 'recorded' ? <>
             <label>Scenario<select aria-label="Fictional scenario" disabled={lockedSetup} value={scenario} onChange={e => setScenario(e.target.value as Scenario)}>{scenarios.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
-            <label>Intensity<select aria-label="Simulation intensity" disabled={lockedSetup || scenario === 'neutral'} value={intensity} onChange={e => setIntensity(e.target.value as Intensity)}><option value="subtle">Subtle</option><option value="moderate">Moderate</option></select></label>
+            <label>Intensity<select aria-label="Simulation intensity" disabled={lockedSetup || scenario === 'neutral'} value={intensity} onChange={e => setIntensity(e.target.value as Intensity)}><option value="subtle">Subtle</option><option value="moderate">Moderate</option><option value="escalating">Escalating</option></select></label>
             {lockedSetup && <span className="setup-lock"><Lock size={11} />Locked for this run</span>}
           </> : <>
             <label>Saved example<select aria-label="Saved example" value={recording?.id ?? ''} onChange={e => showRecording(e.target.value)}><option value="">Choose a captured example</option>{recordings.map(r => <option key={r.id} value={r.id}>{providerNeutralText(r.title)}</option>)}</select></label>

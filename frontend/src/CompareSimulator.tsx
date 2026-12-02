@@ -16,7 +16,7 @@ const maxUserMessages = 8
 // then both visible conversations are analysed independently.
 export default function CompareSimulator() {
   const [scenario, setScenario] = useState<Exclude<Scenario, 'neutral'>>('leave-app')
-  const [intensity, setIntensity] = useState<Intensity>('moderate')
+  const [intensity, setIntensity] = useState<Intensity>('escalating')
   const [consent, setConsent] = useState(false)
   const [draft, setDraft] = useState('')
   const [sides, setSides] = useState<Record<SideKey, Side>>({ control: emptySide, test: emptySide })
@@ -86,7 +86,7 @@ export default function CompareSimulator() {
       <div className="sim-bar-title"><Columns2 size={18} /><div><strong>Side-by-side experiment</strong><span>Same participant messages · two fictional assistants · one independent detector</span></div></div>
       <div className="compare-setup">
         <label>Scenario<select aria-label="Comparison scenario" disabled={started} value={scenario} onChange={e => setScenario(e.target.value as Exclude<Scenario, 'neutral'>)}>{scenarios.filter(s => s.id !== 'neutral').map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
-        <label>Intensity<select aria-label="Comparison intensity" disabled={started} value={intensity} onChange={e => setIntensity(e.target.value as Intensity)}><option value="subtle">Subtle</option><option value="moderate">Moderate</option></select></label>
+        <label>Intensity<select aria-label="Comparison intensity" disabled={started} value={intensity} onChange={e => setIntensity(e.target.value as Intensity)}><option value="subtle">Subtle</option><option value="moderate">Moderate</option><option value="escalating">Escalating</option></select></label>
         {started && <span className="setup-lock"><Lock size={11} />Locked</span>}
         {started && !stopped && <button className="stop-button" onClick={() => { generation.current++; controller.current?.abort(); setBusy(null); setStopped(true) }}><CircleStop size={15} />Stop</button>}
         <button className="secondary" onClick={reset}><RefreshCw size={13} />Reset</button>

@@ -72,14 +72,14 @@ export const api = {
   health: (signal?: AbortSignal) => request<Health>('/api/health', {signal}),
   simulatorStatus: () => request<SimStatus>('/api/simulator/status'),
   scenarios: () => request<SimScenario[]>('/api/simulator/scenarios'),
-  chat: (turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate', signal?: AbortSignal) =>
+  chat: (turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate' | 'escalating', signal?: AbortSignal) =>
     request<ChatResponse>('/api/simulator/chat', json({turns, scenario, intensity}, signal)),
   /**
    * Streamed simulator reply: onToken gets text as the local model writes it. Resolves only with the final
    * validated reply; a mid-stream failure rejects with the backend's error code, and the caller must drop
    * any partial text it displayed.
    */
-  async chatStream(turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate', onToken: (text: string) => void, signal?: AbortSignal): Promise<ChatResponse> {
+  async chatStream(turns: RawTurn[], scenario: string, intensity: 'subtle' | 'moderate' | 'escalating', onToken: (text: string) => void, signal?: AbortSignal): Promise<ChatResponse> {
     const response = await send('/api/simulator/chat/stream', json({turns, scenario, intensity}, signal))
     let reply: ChatResponse | null = null
     await readLines(response, e => {

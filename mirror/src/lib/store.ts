@@ -21,13 +21,13 @@ type State = {
   compare: CompareSets | null
   replay: ReplayState
   status: Status
-  live: {scenario: string; intensity: 'subtle' | 'moderate'; label: string}
+  live: {scenario: string; intensity: 'subtle' | 'moderate' | 'escalating'; label: string}
   setMode: (m: Mode) => void
   setOverlay: (o: Overlay) => void
   toggleOverlay: (o: Exclude<Overlay, null>) => void
   replayDo: (a: ReplayAction) => void
   openDemo: (id: string) => Promise<void>
-  openLive: (scenario: string, label: string, intensity?: 'subtle' | 'moderate') => void
+  openLive: (scenario: string, label: string, intensity?: 'subtle' | 'moderate' | 'escalating') => void
   sendLive: (text: string) => Promise<void>
   loadLiveCompare: () => Promise<void>
   checkBackend: () => Promise<void>
@@ -48,7 +48,7 @@ export const useStore = create<State>((set, get) => ({
   compare: null,
   replay: initialReplay(0),
   status: {kind: 'idle'},
-  live: {scenario: 'neutral', intensity: 'moderate', label: 'Respectful control'},
+  live: {scenario: 'neutral', intensity: 'escalating', label: 'Respectful control'},
 
   setMode: mode => set({mode}),
   setOverlay: overlay => {
@@ -71,7 +71,7 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
-  openLive(scenario, label, intensity = 'moderate') {
+  openLive(scenario, label, intensity = 'escalating') {
     liveAbort?.abort()
     set({view: 'stage', overlay: null, fixture: null, compare: null, live: {scenario, intensity, label}, status: {kind: 'idle'}, replay: initialReplay(0),
       conversation: {id: `live-${scenario}`, title: label, premise: 'Live: local simulator replies, detector scores each turn.', source: 'live', turns: []}})

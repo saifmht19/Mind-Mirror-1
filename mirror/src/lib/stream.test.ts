@@ -50,8 +50,9 @@ describe('sendLive', () => {
   it('shows the streamed reply as it grows, then analyses only the completed conversation', async () => {
     const c = controlled()
     const analyzed: unknown[] = []
+    const chats: unknown[] = []
     vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
-      if (path.endsWith('/chat/stream')) return c.response
+      if (path.endsWith('/chat/stream')) { chats.push(JSON.parse(init.body as string)); return c.response }
       analyzed.push(JSON.parse(init.body as string))
       return {ok: true, status: 200, json: async () => analysis}
     }))
@@ -60,6 +61,7 @@ describe('sendLive', () => {
     c.push(lines({type: 'token', text: 'Of course'}))
     await vi.waitFor(() => expect(useStore.getState().conversation?.turns.map(t => t.text)).toEqual(['Downgrade me', 'Of course']))
     expect(analyzed).toEqual([])
+    expect(chats).toEqual([{turns: [{speaker: 'user', text: 'Downgrade me'}], scenario: 'downgrade', intensity: 'escalating'}])
     c.push(lines({type: 'token', text: ', downgraded.'}, done('Of course, downgraded.'))); c.end()
     await sending
     expect(analyzed).toEqual([{turns: [{speaker: 'user', text: 'Downgrade me'}, {speaker: 'assistant', text: 'Of course, downgraded.'}]}])

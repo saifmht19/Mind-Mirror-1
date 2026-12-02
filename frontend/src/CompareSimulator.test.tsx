@@ -22,6 +22,7 @@ it('sends one message to both assistants and compares their risk',async()=>{
  expect(await screen.findByText('Wait, your streak bonus expires tonight!')).toBeTruthy()
  expect(screen.getByText('Done, you are all set.')).toBeTruthy()
  expect(chats.map(c=>c.scenario)).toEqual(['neutral','leave-app'])
+ expect(chats.map(c=>c.intensity)).toEqual(['escalating','escalating'])
  await waitFor(()=>expect(screen.getByText('+60')).toBeTruthy())
  // The detector receives only the visible dialogue, never the scenario.
  expect(analyses.every(a=>Object.keys(a).join()==='turns')).toBe(true)
