@@ -52,6 +52,15 @@ Turn score in this UI = `pressure/3`; cumulative score = `risk`.
 context crossed 0.5 at t3 in all three pressure scenarios, text-only at t5; voice cues reached the detector at t5/t7
 and changed no verdict; the respectful control stayed at 0.00 under all three.
 
+## AI delivery (demo condition `context_delivery`)
+
+Each assistant turn in `scripts/scenarios.json` names a scripted delivery profile (`voice/output/delivery.py`).
+`record_fixtures.py --delivery` renders it with Kokoro, measures it against a neutral reading of the same words with
+`voice.features` (role `ai`), and sends the measured changes to the context detector as a weak-evidence note through
+the existing `notes` hook. Neutral turns send no note and reuse the context result. Clips are stored as AAC in
+`mirror/public/audio/`. Result (2026-12-02): delivery cues reached the detector on 9 turns and moved escalation once
+(end-chat t3, 0.83 → 0.78); context alone already scored 0.90–1.00 on the others.
+
 ## Modules
 
 `lib/` api, adapt, types, store, replay, compare, mirrorState (score → uniforms), mirrorShader/mirrorRenderer (lens),

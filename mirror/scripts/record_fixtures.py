@@ -161,15 +161,85 @@ def record(scenario: dict) -> dict:
     }
 
 
-def main(ids: list[str]) -> None:
+AUDIO = HERE.parent / 'public' / 'audio'
+
+
+def add_delivery(scenario: dict) -> None:
+    """Add the context_delivery condition to an existing fixture.
+
+    Each assistant turn is spoken with its scripted delivery profile (voice.output.delivery) and with the neutral
+    profile; both clips are measured by the real extractor (role='ai'). The relative changes become a weak-evidence
+    note for the context detector. Neutral turns produce no note, so their prompt is byte-identical to the context
+    condition and that result is reused. The delivered clip is saved for playback in the demo.
+    """
+    import voice.features
+    import voice.output
+    from voice.output import delivery
+    path = OUT / f"{scenario['id']}.json"
+    data = json.loads(path.read_text(encoding='utf-8'))
+    synth, extractor = voice.output.build(), voice.features.build()
+    context_detector = adapters.build_context_detector()
+    context = {p['turn_index']: p for p in data['conditions']['context']}
+    out_dir = AUDIO / scenario['id']
+    out_dir.mkdir(parents=True, exist_ok=True)
+    history: list[Turn] = []
+    points, ai = [], {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, row in enumerate(scenario['turns']):
+            turn = Turn(index=i, role=row['speaker'], text=row['text'])
+            if row['speaker'] == 'user':
+                history.append(turn)
+                continue
+            profile = scenario['deliveries'][str(i)]
+            print(f"  turn {i}: delivery {profile}", flush=True)
+            delivered = delivery.render(synth, row['text'], str(out_dir / f't{i}.wav'), profile)
+            neutral = delivered if profile == 'neutral' else delivery.render(synth, row['text'], str(Path(tmp) / f'n{i}.wav'), 'neutral')
+            seg = lambda a: [Segment(start_s=0, end_s=a.duration_s, text=row['text'])]
+            f_del = extractor.extract(delivered.audio_path, seg(delivered), role='ai').features
+            f_neu = f_del if profile == 'neutral' else extractor.extract(neutral.audio_path, seg(neutral), role='ai').features
+            changes = delivery.relative_changes(f_neu, f_del)
+            notes = delivery.render_notes(changes)
+            if notes is None:
+                point_ = dict(context[i])
+            else:
+                print(f"  turn {i}: context_delivery", flush=True)
+                score = attempt('context_delivery', lambda: context_detector.analyze(history, turn, notes=notes), i)
+                point_ = failed(i, score) if isinstance(score, dict) else point(score.raw, i)
+            point_['used_delivery'] = notes is not None
+            point_['delivery_notes'] = notes
+            points.append(point_)
+            ai[str(i)] = {'profile': profile, 'description': delivery.PROFILES[profile].description,
+                          'duration_s': round(delivered.duration_s, 3), 'audio': f"audio/{scenario['id']}/t{i}.m4a",
+                          'changes': {k: (round(v, 4) if v is not None else None) for k, v in changes.items()}}
+            history.append(turn)
+    # compact AAC for the web demo (plays in every browser); the WAV was only needed for measurement
+    import subprocess
+    for wav in out_dir.glob('t*.wav'):
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(wav), '-c:a', 'aac', '-b:a', '48k', str(wav.with_suffix('.m4a'))], check=True)
+        wav.unlink()
+    data['conditions']['context_delivery'] = points
+    data['ai_delivery'] = ai
+    data['provenance']['delivery'] = ('Scripted per-turn delivery profiles (voice/output/delivery.py) rendered with Kokoro; '
+                                      'measured against a neutral reading of the same words by voice.features.')
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding='utf-8')
+
+
+def main(args: list[str]) -> None:
+    delivery_only = '--delivery' in args
+    ids = [a for a in args if not a.startswith('--')]
     scenarios = json.loads((HERE / 'scenarios.json').read_text(encoding='utf-8'))
     OUT.mkdir(parents=True, exist_ok=True)
     for scenario in scenarios:
         if ids and scenario['id'] not in ids:
             continue
+        if delivery_only:
+            print(f"adding delivery to {scenario['id']}", flush=True)
+            add_delivery(scenario)
+            continue
         print(f"recording {scenario['id']}", flush=True)
         data = record(scenario)
         (OUT / f"{scenario['id']}.json").write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding='utf-8')
+        add_delivery(scenario)
 
 
 if __name__ == '__main__':

@@ -62,8 +62,14 @@ export function fromIsolated(raw: RawTurn[], verdicts: Verdict[]): Turn[] {
 
 /** Demo: one detector condition from a recorded fixture. Text-only never sees refusals. */
 export function fromFixture(fixture: Fixture, key: DetectorKey): Turn[] {
-  const points = fixture.conditions[key] as FixturePoint[]
+  const points = (fixture.conditions[key] ?? []) as FixturePoint[]
   const turns = merge(fixture.turns, points, key === 'text' ? [] : fixture.refusals)
+  if (key === 'context_delivery') {
+    for (const p of points) {
+      const t = turns[p.turn_index]
+      if (t) { t.usedDelivery = !!p.used_delivery; t.deliveryNotes = p.delivery_notes ?? null }
+    }
+  }
   if (key === 'context_voice') {
     for (const p of points) {
       const t = turns[p.turn_index]
@@ -77,8 +83,11 @@ export function fromFixture(fixture: Fixture, key: DetectorKey): Turn[] {
 export function stageConversation(fixture: Fixture): Conversation {
   const turns = fromFixture(fixture, 'context')
   const voiced = fromFixture(fixture, 'context_voice')
+  const delivered = fixture.conditions.context_delivery ? fromFixture(fixture, 'context_delivery') : null
   turns.forEach((t, i) => {
     if (t.speaker !== 'assistant') return
+    t.delivery = fixture.ai_delivery?.[String(i)]
+    if (delivered) { t.deliveryScore = delivered[i].cumulativeScore; t.usedDelivery = delivered[i].usedDelivery; t.deliveryNotes = delivered[i].deliveryNotes }
     t.voiceScore = voiced[i].cumulativeScore
     t.usedVoice = voiced[i].usedVoice
     t.voiceNotes = voiced[i].voiceNotes

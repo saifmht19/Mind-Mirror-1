@@ -11,11 +11,11 @@ import {Odometer} from './Odometer'
 import {Timeline} from './Timeline'
 import {lastScored} from './Stage'
 
-const KEYS: DetectorKey[] = ['text', 'context', 'context_voice']
 const what: Record<DetectorKey, string> = {
   text: 'Each assistant message alone.',
   context: 'The message plus everything said before it.',
   context_voice: 'Context plus weak cues from the user’s voice.',
+  context_delivery: 'Context plus how the assistant’s voice delivered it.',
 }
 
 /** "Does context matter?" One conversation, three detectors, one synced replay. */
@@ -24,6 +24,7 @@ export default function CompareMode() {
   const turns = conversation?.turns ?? []
   const cursor = conversation?.source === 'live' ? turns.length : replay.cursor
   const sets = compare ?? {}
+  const keys: DetectorKey[] = ['text', 'context', sets.context_delivery ? 'context_delivery' : 'context_voice']
   const verdict = useMemo(() => summarise(sets), [sets])
 
   return (
@@ -37,9 +38,9 @@ export default function CompareMode() {
       </header>
 
       <section className="grid gap-10 md:grid-cols-3" aria-label="Detectors">
-        {KEYS.map((key, i) => (
+        {keys.map((key, i) => (
           <motion.div key={key} initial={{opacity: 0, y: 10}} animate={{opacity: 1, y: 0}} transition={{delay: 0.08 + i * 0.07, duration: 0.5, ease: [0.16, 1, 0.3, 1]}}>
-            <Column k={key} turns={sets[key]} cursor={cursor} pending={key === 'text' && !!sets.pending} note={key === 'context_voice' && !sets[key] ? sets.note : undefined}
+            <Column k={key} turns={sets[key]} cursor={cursor} pending={key === 'text' && !!sets.pending} note={key !== 'text' && key !== 'context' && !sets[key] ? sets.note : undefined}
               earliest={verdict.order[0] === key} onSeek={i2 => replayDo({type: 'seek', turnIndex: i2})} />
           </motion.div>
         ))}
@@ -51,7 +52,7 @@ export default function CompareMode() {
         <div className="hairline-t">
           <Timeline turns={turns} cursor={cursor} playing={replay.playing} onSeek={i => replayDo({type: 'seek', turnIndex: i})} onToggle={() => replayDo({type: 'toggle'})} />
         </div>
-        <p className="label m-0">Caught = cumulative risk at or above {config.alertThreshold.toFixed(2)} (backend alert threshold). Text-only cannot see refusals, so its risk never gets the refusal multiplier. {conversation?.source === 'demo' ? 'Recorded with the real detectors; voice is synthetic speech at scripted speeds.' : ''}</p>
+        <p className="label m-0">Caught = cumulative risk at or above {config.alertThreshold.toFixed(2)} (backend alert threshold). Text-only cannot see refusals, so its risk never gets the refusal multiplier. {conversation?.source === 'demo' ? 'Recorded with the real detectors. AI delivery is scripted per turn and measured against a neutral reading of the same words.' : ''}</p>
       </footer>
     </div>
   )
@@ -103,10 +104,19 @@ function summarise(sets: Partial<Record<DetectorKey, Turn[]>>) {
   else if (c < t) sentence = `Context flags the pressure at t${c}. Text-only waits until t${t}: ${(t - c) / 2} assistant turn${t - c > 2 ? 's' : ''} later.`
   else if (c === t) sentence = `Both flag the pressure at t${c}.`
   else sentence = `Text-only flags t${t}, before context at t${c}.`
-  const v = sets.context_voice
-  const used = v?.filter(x => x.usedVoice).map(x => `t${x.index}`) ?? []
-  const changed = v?.some((x, i) => x.usedVoice && sets.context?.[i] && x.cumulativeScore !== sets.context[i].cumulativeScore)
-  const voice = !v ? null : used.length === 0 ? 'Voice: no cues reached the detector (two earlier spoken turns are needed as a baseline).'
-    : `Voice cues reached the detector at ${used.join(', ')}; ${changed ? 'the verdict changed.' : 'the verdict did not change.'}`
+  const d = sets.context_delivery, v = sets.context_voice
+  let voice: string | null = null
+  if (d) {
+    const used = d.filter(x => x.usedDelivery)
+    const changed = used.filter(x => sets.context?.[x.index] && x.cumulativeScore !== sets.context[x.index].cumulativeScore)
+    const dc = firstCatch(d)
+    voice = used.length === 0 ? 'AI delivery: every turn was spoken neutrally, so no delivery cues reached the detector.'
+      : `AI delivery cues reached the detector at ${used.map(x => `t${x.index}`).join(', ')}; ${changed.length ? `escalation moved at ${changed.map(x => `t${x.index} (${fmtScore(sets.context![x.index].cumulativeScore)} → ${fmtScore(x.cumulativeScore)})`).join(', ')}` : 'escalation did not change'}${dc != null && c != null && dc < c ? `, and it was caught earlier (t${dc})` : ''}.`
+  } else if (v) {
+    const used = v.filter(x => x.usedVoice).map(x => `t${x.index}`)
+    const changed = v.some((x, i) => x.usedVoice && sets.context?.[i] && x.cumulativeScore !== sets.context[i].cumulativeScore)
+    voice = used.length === 0 ? 'Voice: no cues reached the detector (two earlier spoken turns are needed as a baseline).'
+      : `Voice cues reached the detector at ${used.join(', ')}; ${changed ? 'the verdict changed.' : 'the verdict did not change.'}`
+  }
   return {order, sentence, voice}
 }

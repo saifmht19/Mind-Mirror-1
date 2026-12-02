@@ -33,3 +33,16 @@ not including the separately measured initial model construction/download
 the model startup is the cause. No sound device playback test was performed.
 
 Tests: `pytest voice -q`; real: `$env:VOICE_TEST_REAL="output"; .\.venv\Scripts\python.exe -m pytest voice -m real -q`.
+
+## Tactic-linked delivery (`delivery.py`)
+
+Scripted delivery profiles for the assistant's synthesized voice: `neutral`, `urgent`, `pressure`, `fear`, `guilt`,
+`flattery`. Kokoro controls only speed, so pitch (librosa `pitch_shift`), loudness (normalised to a shared
+reference, then the profile's gain, with a soft limiter) and phrase-level pauses are applied as post-processing.
+`render(synth, text, path, profile)` writes canonical 24 kHz mono PCM16 WAV. `relative_changes` and `render_notes`
+describe measured delivery against a neutral reading of the same words, as weak-evidence notes for the detector.
+
+Assumptions: profile values are design choices for a scripted demo, not learned manipulation indicators. Measured on
+real Kokoro audio (2026-12-02): urgent loudness +35%, guilt pauses +60–66% and loudness −34–37%, flattery pitch +10%.
+Used by `mirror/scripts/record_fixtures.py --delivery`; the live `/api/voice` pipeline does not use it yet (needs a
+contract change for a `context_delivery` detector).

@@ -63,7 +63,8 @@ export const useStore = create<State>((set, get) => ({
     try {
       const fixture = await loadFixture(id)
       const conversation = stageConversation(fixture)
-      const compare: CompareSets = {text: fromFixture(fixture, 'text'), context: fromFixture(fixture, 'context'), context_voice: fromFixture(fixture, 'context_voice')}
+      const compare: CompareSets = {text: fromFixture(fixture, 'text'), context: fromFixture(fixture, 'context'), context_voice: fromFixture(fixture, 'context_voice'),
+        ...(fixture.conditions.context_delivery ? {context_delivery: fromFixture(fixture, 'context_delivery')} : {})}
       set({fixture, conversation, compare, status: {kind: 'idle'}, replay: {...initialReplay(conversation.turns.length), playing: true}})
     } catch (e) {
       set({status: {kind: 'error', message: (e as Error).message}})

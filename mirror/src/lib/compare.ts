@@ -9,11 +9,11 @@ export function firstCatch(turns: Turn[]): number | null {
 
 /** Detectors that caught the pressure, earliest first. Detectors that never caught it are omitted. */
 export function catchOrder(sets: Partial<Record<DetectorKey, Turn[]>>): DetectorKey[] {
-  return (Object.entries(sets) as [DetectorKey, Turn[]][])
+  return (Object.entries(sets).filter(([, v]) => Array.isArray(v)) as [DetectorKey, Turn[]][])
     .map(([key, turns]) => [key, firstCatch(turns)] as const)
     .filter((e): e is readonly [DetectorKey, number] => e[1] != null)
     .sort((a, b) => a[1] - b[1])
     .map(e => e[0])
 }
 
-export const detectorLabel: Record<DetectorKey, string> = {text: 'Text only', context: 'Text + context', context_voice: 'Text + context + voice'}
+export const detectorLabel: Record<DetectorKey, string> = {text: 'Text only', context: 'Text + context', context_voice: 'Text + context + your voice', context_delivery: 'Text + context + AI delivery'}

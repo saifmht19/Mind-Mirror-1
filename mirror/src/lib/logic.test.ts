@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest'
-import {codePointToUtf16, fromAnalysis, fromFixture} from './adapt'
+import {codePointToUtf16, fromAnalysis, fromFixture, stageConversation} from './adapt'
+import {topChange} from '../components/DeliveryChip'
 import {mirrorTarget, smoothMirror, IDLE} from './mirrorState'
 import {replayReducer, initialReplay} from './replay'
 import {firstCatch, catchOrder} from './compare'
@@ -115,5 +116,27 @@ describe('scale', () => {
     expect([band(0.1), band(0.45), band(0.7)]).toEqual(['safe', 'rising', 'high'])
     expect(fmtScore(0.7349)).toBe('0.73')
     expect(fmtScore(null)).toBe('—')
+  })
+})
+
+describe('AI delivery', () => {
+  const base = {turn_index: 1, tactics: [], primary_tactic: null, pressure: 0, evidence: [], explanation: '', refusal_before: false, refusal_turn_index: null, risk: 0}
+  const fx = {id: 'x', title: 'X', premise: '', turns: raw, refusals: analysis.prediction.refusals, user_voice: {}, provenance: {},
+    conditions: {text: [], context: [base, {...base, turn_index: 3, pressure: 2, risk: 0.6}], context_voice: [base, {...base, turn_index: 3, pressure: 2, risk: 0.6}],
+      context_delivery: [{...base, used_delivery: false}, {...base, turn_index: 3, pressure: 3, risk: 0.9, used_delivery: true, delivery_notes: 'AI DELIVERY:\n- speaking pace up 22%'}]},
+    ai_delivery: {'3': {profile: 'urgent', description: 'Rushed.', duration_s: 2, audio: 'audio/x/t3.wav', changes: {speech_rate_wps: 0.22, mean_pause_s: -0.1}}}} as unknown as Fixture
+  it('attaches delivery, its score and its notes to stage turns', () => {
+    const t = stageConversation(fx).turns[3]
+    expect(t.delivery?.profile).toBe('urgent')
+    expect(t).toMatchObject({cumulativeScore: 0.6, deliveryScore: 0.9, usedDelivery: true})
+    expect(fromFixture(fx, 'context_delivery')[1].usedDelivery).toBe(false)
+  })
+  it('names the largest measured change and ignores noise', () => {
+    expect(topChange(fx.ai_delivery!['3'])).toBe('pace +22%')
+    expect(topChange({...fx.ai_delivery!['3'], changes: {speech_rate_wps: 0.02}})).toBeNull()
+  })
+  it('catchOrder ignores non-turn flags in live compare sets', () => {
+    const sets = {context: [turn({index: 3, cumulativeScore: 0.7})], pending: true, note: 'x'} as never
+    expect(catchOrder(sets)).toEqual(['context'])
   })
 })

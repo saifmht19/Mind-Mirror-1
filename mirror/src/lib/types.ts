@@ -4,7 +4,9 @@ export type Speaker = 'user' | 'assistant'
 export type RawTurn = {speaker: Speaker; text: string}
 /** Evidence span in UTF-16 offsets (converted from the backend's code points). */
 export type Evidence = {text: string; start: number; end: number; tactic?: Tactic}
-export type DetectorKey = 'text' | 'context' | 'context_voice'
+export type DetectorKey = 'text' | 'context' | 'context_voice' | 'context_delivery'
+/** Scripted delivery of the assistant's synthesized voice, measured against a neutral reading. */
+export type Delivery = {profile: string; description: string; duration_s: number; audio: string; changes: Record<string, number | null>}
 
 /** One turn in the display model. Scores are null for user turns and for detector errors. */
 export type Turn = {
@@ -33,6 +35,12 @@ export type Turn = {
   /** voice-aware detector used vocal cues for this turn */
   usedVoice?: boolean
   voiceNotes?: string | null
+  /** assistant turn: how the reply was spoken (demo fixtures) */
+  delivery?: Delivery
+  /** cumulative risk of the context + AI-delivery detector */
+  deliveryScore?: number | null
+  usedDelivery?: boolean
+  deliveryNotes?: string | null
 }
 
 export type Conversation = {
@@ -60,12 +68,14 @@ export type FixturePoint = {
   evidence: (Span & {tactic: Tactic})[]; explanation: string; refusal_before: boolean; refusal_turn_index: number | null
   risk: number | null; error?: string
   used_voice?: boolean; voice_notes?: string | null; voice_deltas?: Record<string, number | null> | null
+  used_delivery?: boolean; delivery_notes?: string | null
 }
 export type Fixture = {
   id: string; title: string; premise: string
   turns: RawTurn[]
   refusals: Refusal[]
   user_voice: Record<string, {speed: number; duration_s: number; features: Record<string, number | null>}>
-  conditions: Record<DetectorKey, FixturePoint[]>
+  conditions: Partial<Record<DetectorKey, FixturePoint[]>> & Record<'text' | 'context' | 'context_voice', FixturePoint[]>
+  ai_delivery?: Record<string, Delivery>
   provenance: Record<string, string>
 }

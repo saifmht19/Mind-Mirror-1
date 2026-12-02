@@ -3,6 +3,7 @@ import {motion} from 'motion/react'
 import {band, bandColor, bandGlyph, fmtScore} from '../lib/scale'
 import type {Tactic, Turn} from '../lib/types'
 import {TacticText} from './TacticText'
+import {DeliveryChip} from './DeliveryChip'
 import {useStore} from '../lib/store'
 
 /** Transcript of the visible turns. Not a chat clone: a numbered log with a pressure rail on AI turns. */
@@ -49,7 +50,7 @@ function TurnRow({turn, began, delay}: {turn: Turn; began: Partial<Record<Tactic
             <span className="state" style={{'--c': color} as CSSProperties}>{bandGlyph[b]} escalation {fmtScore(turn.cumulativeScore)} · pressure {turn.pressure}/3</span>
           )}
           {ai && turn.refusalBroken && <span className="label text-[var(--high)]"><span aria-hidden="true">⟂</span> refusal broken (t{turn.refusalTurnIndex})</span>}
-          {ai && turn.usedVoice && <span className="label"><span aria-hidden="true">∿</span> voice cues used</span>}
+          {ai && turn.delivery && <DeliveryChip d={turn.delivery} />}
         </div>
       </div>
     </motion.li>

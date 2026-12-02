@@ -104,14 +104,19 @@ function Readout({turn, escalation, compact = false}: {turn: Turn | undefined; e
   )
 }
 
-/** Text signal vs voice signal for the current turn, so viewers see what voice adds (or does not). */
+const cueLines = (notes?: string | null) => (notes ?? '').split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2))
+
+/** Escalation from text alone vs with AI delivery vs with the user's vocal reaction, for the current turn. */
 function VoiceStrip({turn}: {turn: Turn | undefined}) {
   const text = turn?.cumulativeScore ?? null
   const voice = turn?.voiceScore ?? null
-  const cues = (turn?.voiceNotes ?? '').split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2))
+  const delivery = turn?.deliveryScore ?? null
+  const cues = cueLines(turn?.voiceNotes)
+  const dcues = cueLines(turn?.deliveryNotes)
+  const hasDelivery = turn?.deliveryScore !== undefined
   const row = (name: string, v: number | null, glyph: string) => (
-    <div className="grid grid-cols-[64px_1fr_44px] items-center gap-3">
-      <span className="label"><span aria-hidden="true">{glyph}</span> {name}</span>
+    <div className="grid grid-cols-[104px_1fr_44px] items-center gap-3">
+      <span className="label whitespace-nowrap"><span aria-hidden="true">{glyph}</span> {name}</span>
       <span className="relative h-[3px] rounded-full bg-[var(--hair)]">
         <span className="absolute inset-y-0 left-0 rounded-full" style={{width: `${(v ?? 0) * 100}%`, background: v == null ? 'transparent' : bandColor(band(v)), transition: 'width 1.2s cubic-bezier(.16,1,.3,1)'}} />
       </span>
@@ -121,11 +126,19 @@ function VoiceStrip({turn}: {turn: Turn | undefined}) {
   return (
     <div className="hairline-t grid gap-2 pt-4">
       {row('text', text, '¶')}
-      {row('voice', voice, '∿')}
-      <p className="label m-0 min-h-[2.6em]">
-        {turn?.voiceScore === undefined ? 'No voice in this conversation.'
-          : !turn.usedVoice ? 'Voice cues need two earlier spoken turns as a baseline.'
-          : cues.length ? `Voice cues: ${cues.join('; ')}.${voice === text ? ' Verdict unchanged.' : ''}` : 'Voice cues below threshold.'}
+      {hasDelivery && row('AI delivery', delivery, '◉')}
+      {row('your voice', voice, '∿')}
+      {hasDelivery && (
+        <p className="label m-0">
+          {!turn?.delivery ? '' : turn.usedDelivery
+            ? `Nova spoke ${turn.delivery.profile}: ${dcues.join('; ')}.${delivery === text ? ' Escalation unchanged.' : ` Escalation ${fmtScore(text)} → ${fmtScore(delivery)}.`}`
+            : `Nova spoke ${turn.delivery.profile}: no delivery cue reached the detector.`}
+        </p>
+      )}
+      <p className="label m-0 min-h-[1.3em]">
+        {turn?.voiceScore === undefined ? 'No user voice in this conversation.'
+          : !turn.usedVoice ? 'Your voice: needs two earlier spoken turns as a baseline.'
+          : cues.length ? `Your voice: ${cues.join('; ')}.${voice === text ? ' Verdict unchanged.' : ''}` : 'Your voice: cues below threshold.'}
       </p>
     </div>
   )

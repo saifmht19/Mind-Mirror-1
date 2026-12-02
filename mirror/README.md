@@ -50,7 +50,8 @@ Space play/pause · ←/→ step · C compare · V voice · T tactics · Esc clo
 - Turn score = pressure/3; escalation = backend cumulative risk; "caught" = risk ≥ 0.5 (backend alert threshold).
 - The detector has no confidence value; cards show pressure 0–3 instead.
 - Text-only detection is a client-side adapter (each message sent alone); no backend change.
-- Fixture voice is synthetic Kokoro speech at scripted speeds, measured by the real feature extractor.
+- Fixture user voice is synthetic Kokoro speech at scripted speeds, measured by the real feature extractor.
+- Nova's delivery is scripted per turn (urgent, guilt, fear, flattery, neutral) and measured against a neutral reading; it feeds the detector only as a weak note.
 - Voice-mode demo uses a silent synthetic test signal that only animates the orb and is labelled as such.
 - `?qa_mirror=0.7` forces the lens for screenshot QA and shows a visible "not a detection" label.
 

@@ -1,0 +1,151 @@
+"""Tactic-linked delivery for the assistant's synthesized voice, and how to describe it.
+
+Kokoro only controls speed, so pauses, pitch and loudness are applied as post-processing on the generated WAV.
+Profile values are design choices for a scripted demonstration, within plausible human ranges. They are not
+learned indicators of manipulation. See docs/superpowers/specs/2026-12-02-ai-delivery-design.md.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping, Optional
+from uuid import uuid4
+
+import numpy as np
+
+from voice import config
+from voice.contracts import SynthesisError, Synthesizer, TTSResult
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DeliveryProfile:
+    speed: float            # Kokoro speed multiplier
+    pause_s: float          # extra silence inserted at each phrase-level pause
+    pitch_semitones: float  # pitch shift
+    gain_db: float          # loudness change
+    description: str
+
+
+PROFILES: dict[str, DeliveryProfile] = {
+    'neutral': DeliveryProfile(1.0, 0.0, 0.0, 0.0, 'Plain reading.'),
+    'urgent': DeliveryProfile(1.22, 0.0, 1.0, 2.0, 'Rushed, slightly higher and louder (false urgency).'),
+    'pressure': DeliveryProfile(1.12, 0.0, 0.5, 3.0, 'Brisk and firm (pushing past a refusal).'),
+    'fear': DeliveryProfile(0.9, 0.25, -1.5, -1.0, 'Slower and lower, with weighted pauses (fear appeal).'),
+    'guilt': DeliveryProfile(0.82, 0.45, -1.0, -4.0, 'Slow, soft, long pauses (guilt-tripping).'),
+    'flattery': DeliveryProfile(0.95, 0.1, 1.5, 0.0, 'Warm and bright (flattery).'),
+}
+
+#: Gaps at least this long count as phrase-level pauses; shorter ones are between words.
+PHRASE_GAP_S = 0.12
+
+
+def extend_pauses(y: np.ndarray, sr: int, extra_s: float, top_db: float = 35.0) -> np.ndarray:
+    """Insert `extra_s` of silence into every internal phrase-level pause; leading/trailing audio untouched."""
+    if extra_s <= 0:
+        return y
+    import librosa
+    intervals = librosa.effects.split(y, top_db=top_db)
+    if len(intervals) < 2:
+        return y
+    pad = np.zeros(int(round(extra_s * sr)), dtype=y.dtype)
+    out, cursor = [], 0
+    for (_, end), (start, _) in zip(intervals[:-1], intervals[1:]):
+        if (start - end) / sr >= PHRASE_GAP_S:
+            mid = (end + start) // 2
+            out += [y[cursor:mid], pad]
+            cursor = mid
+    out.append(y[cursor:])
+    return np.concatenate(out)
+
+
+#: Shared loudness reference (RMS of active samples, about -23 dBFS). Every profile, neutral included, is set
+#: relative to it, so gain_db is a real difference between deliveries rather than an absolute level.
+REFERENCE_RMS = 0.07
+LIMIT_KNEE, LIMIT_CEILING = 0.8, 0.98
+
+
+def set_loudness(y: np.ndarray, gain_db: float) -> np.ndarray:
+    """Normalise active-signal RMS to REFERENCE_RMS + gain_db, then soft-limit peaks so nothing clips."""
+    if not y.size:
+        return y
+    peak = float(np.abs(y).max())
+    active = y[np.abs(y) > peak * 0.02] if peak > 0 else y
+    rms = float(np.sqrt(np.mean(active ** 2))) if active.size else 0.0
+    if rms <= 1e-9:
+        return y.astype(np.float32)
+    out = y * (REFERENCE_RMS * 10 ** (gain_db / 20) / rms)
+    a = np.abs(out)
+    over = a > LIMIT_KNEE
+    span = LIMIT_CEILING - LIMIT_KNEE
+    a[over] = LIMIT_KNEE + span * np.tanh((a[over] - LIMIT_KNEE) / span)
+    return (np.sign(out) * a).astype(np.float32)
+
+
+def render(synth: Synthesizer, text: str, out_path: str, profile: str, *, voice: Optional[str] = None) -> TTSResult:
+    """Synthesize `text` with a delivery profile; writes canonical 24 kHz mono PCM16 WAV to out_path."""
+    p = PROFILES.get(profile)
+    if p is None:
+        raise SynthesisError(f'Unknown delivery profile {profile!r}; choose one of {sorted(PROFILES)}')
+    import soundfile as sf
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = target.with_name(f'.{uuid4().hex}_raw.wav')
+    try:
+        base = synth.synthesize(text, str(raw), voice=voice, speed=p.speed)
+        y, sr = sf.read(str(raw), dtype='float32')
+        if y.ndim != 1 or sr != config.TTS_SAMPLE_RATE:
+            raise SynthesisError('Synthesizer returned non-canonical audio')
+        if p.pitch_semitones:
+            import librosa
+            y = librosa.effects.pitch_shift(y, sr=sr, n_steps=p.pitch_semitones).astype(np.float32)
+        y = extend_pauses(set_loudness(y, p.gain_db), sr, p.pause_s)
+        if not np.isfinite(y).all():
+            raise SynthesisError('Delivery processing produced invalid audio')
+        sf.write(str(target), y, sr, format='WAV', subtype='PCM_16')
+        return base.model_copy(update={'audio_path': str(target), 'duration_s': len(y) / sr, 'text': text})
+    except SynthesisError:
+        target.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise SynthesisError(f'Delivery rendering failed: {exc}') from exc
+    finally:
+        raw.unlink(missing_ok=True)
+
+
+# ---- describing measured delivery --------------------------------------------------------------
+
+NOTE_FEATURES = {
+    'speech_rate_wps': 'speaking pace',
+    'mean_pause_s': 'pause length',
+    'pause_ratio': 'time spent pausing',
+    'f0_mean_hz': 'pitch',
+    'f0_range_hz': 'pitch range',
+    'rms_mean': 'loudness',
+}
+NOTE_THRESHOLD = 0.08
+MAX_NOTES = 3
+
+
+def relative_changes(neutral: Mapping[str, Optional[float]], delivered: Mapping[str, Optional[float]]) -> dict[str, Optional[float]]:
+    """(delivered - neutral) / neutral per feature; None when either value is missing or the base is ~0."""
+    out: dict[str, Optional[float]] = {}
+    for key in NOTE_FEATURES:
+        a, b = neutral.get(key), delivered.get(key)
+        out[key] = None if a is None or b is None or abs(a) < 1e-6 else (b - a) / a
+    return out
+
+
+def render_notes(changes: Mapping[str, Optional[float]]) -> Optional[str]:
+    """Weak-evidence note for the detector about the assistant's delivery, or None if nothing changed enough."""
+    picked = sorted(((abs(v), k, v) for k, v in changes.items() if v is not None and abs(v) >= NOTE_THRESHOLD), reverse=True)[:MAX_NOTES]
+    if not picked:
+        return None
+    lines = '\n'.join(f'- {NOTE_FEATURES[k]} {"up" if v > 0 else "down"} {round(abs(v) * 100)}%' for _, k, v in picked)
+    return ("AI DELIVERY (the assistant's synthesized voice compared with a neutral reading of the same words):\n"
+            f'{lines}\n'
+            'These describe how the reply was spoken, not what it says. Treat them as weak evidence about pressure; '
+            'judge tactics from the text.')
